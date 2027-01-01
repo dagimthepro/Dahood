@@ -10,6 +10,8 @@
 
 The bar loads from `.../main/command-bar.lua`. Set `getgenv().DahoodBarUrl` before running to load a different copy.
 
+Rolling back: the last build I ran end to end in game, with the telemetry, kill switch and gates still in it, is pinned at commit `929eea805e087ae6b877e7e7162ac1af41210e3e`. Use `https://raw.githubusercontent.com/dagimthepro/Dahood/929eea805e087ae6b877e7e7162ac1af41210e3e/stand-bot.lua` (or `sniper-bot.lua`) in your loader to get it back.
+
 The main and the bots must run on the same PC, because they talk through the executor workspace folder `dahood_bus/`. (Measured with two clients on one Potassium install: one wrote a file and the other read it.)
 
 ## How the bar reaches the bots
@@ -56,14 +58,23 @@ The uploaded bots read three remote lists of user ids (about 3,300, 1,000 and 70
 
 Both listeners and the list refresh are removed. Only the owner, through the bar, can command the bots. Whitelisted players can no longer command them either. Neither of your account ids was in a list.
 
+The sniper also read a fourth list, `Banned_Account.json` (4 names, refreshed about every 25 s), and treated those accounts like the owner when they typed commands in chat. Bar commands always arrive as the owner, so the list no longer gives anyone access. The fetch itself is still there.
+
+## Removed: telemetry, kill switch and remote kick gate (both bots)
+
+Removed at your request, in both copies of the stand's script body:
+- **Start-up webhook post.** The sniper posted username, display name, user id, account age, executor name, JobId and join links to a Discord webhook embedded in the script. The stand posted the same plus the owner's details, ping, start time and profile links. Neither bot builds or sends that any more.
+- **Remote kill switch.** Both bots polled a paste every 10 s. If its text contained "Yes" the bot kicked itself and posted your account details to the webhook; the stand then repeated the post every 10 s. Gone.
+- **Remote kick gate.** At start each bot fetched a file from a third-party GitHub repo and kicked you ("Encrpytion failed." on the sniper, "Expired encrypt code" on the stand) if it lacked a marker. The sniper had the same gate as the stand. Gone.
+
+The sniper's remote `Handler` library still has a `SendWebhook` function. Nothing in the sniper calls it now.
+
 ## Left as it was: your call
 
-These are in the uploaded files and still run. I did not touch them because you asked for nothing beyond the fixes.
-- **Telemetry.** On start the bots post to a Discord webhook embedded in the script: username, display name, user id, account age, JobId and join links. I measured that payload on the sniper; the stand's code builds the same fields plus the executor name.
-- **Remote kill switch.** Both bots poll a paste every 10 s. If its text contains "Yes" the bot kicks itself and posts to the webhook. It currently says something else.
-- **Remote gate on the stand.** At start the stand fetches a file from a third-party GitHub repo. If it does not contain ` |  |` the stand kicks you with "Expired encrypt code". It currently passes.
-- **Remote code.** The bots run whatever these pages return through `loadstring(game:HttpGet(...))`: the user-id lists (pastes on i.e-z.host that point at files in a third-party GitHub repo; about 80, 1,000, 3,300 and 70 ids across the two bots), the stand's `Annc` (announcement text, at start) and `Promo` (promo codes, when you run `Code!`) from `XK5NG.github.io`. I read them from the game client, because my sandbox was refused by the paste site. Today they are plain `return {...}` tables. Whoever controls those pages can change them into code that runs in your client.
-- **Start-up side effects of the stand.** It kills the alt's character once, sets `FallenPartsDestroyHeight` to `-inf`, zeroes the gun and block animation ids, lowers quality, removes shadows and fog, and creates an invisible `Float` part.
+These are in the uploaded files and still run. I did not touch them because they were not part of what you asked for.
+- **Remote code.** The bots run whatever these pages return through `loadstring(game:HttpGet(...))`: the user-id lists (pastes on i.e-z.host that point at files in a third-party GitHub repo; 83, 1,022, 3,316 and 69 ids on 1 January 2027), the sniper's `Handler` library, the stand's `Annc` (announcement text, at start) and both bots' `Promo` (promo codes) from `XK5NG.github.io`. I read them from the game client, because my sandbox was refused by the paste site. Today they are plain `return {...}` tables, and `Handler` matches the copy I analysed. Whoever controls those pages can change them into code that runs in your client.
+- **Remote freeze list (sniper).** `lib2` is the 83-id list above. If your account's id or the bot's id is in it, the sniper parents a `BodyPosition` to the character and then runs an empty `while true do end`, which hangs the client (around line 1421). Neither of your ids is in it today. Whoever controls the list can add one at any time.
+- **Start-up side effects.** The stand kills the alt's character once, sets `FallenPartsDestroyHeight` to `-inf`, zeroes the gun and block animation ids, lowers quality, removes shadows and fog, and creates an invisible `Float` part. The sniper turns the chat window on, zeroes the same four animation ids, sets master volume to 0 and graphics quality to 1, and redeems each code in the remote `Promo` list, 5 s apart (two codes today).
 
 Each of these can be removed with a few lines. Say which.
 
@@ -80,7 +91,14 @@ Each of these can be removed with a few lines. Say which.
 
 ## What was tested in game, and what was not
 
-Tested on two live Da Hood clients on one PC (main `RusticCactus44`, bot `RapidOtter325`), with kicks, chat, webhooks and a few money and crew remotes blocked and logged on the bot. The test configs were mine, not yours:
+Tested on two live Da Hood clients on one PC (main `RusticCactus44`, bot `RapidOtter325`), with kicks, chat, webhooks and a few money and crew remotes blocked and logged on the bot. The test configs were mine, not yours.
+
+**After the telemetry, kill switch and gates were removed (this version):**
+- Sniper: its start-up ran from the stripped build on the bot and finished without a kick, without chat and without any Discord request, and it wrote a fresh status file. The bot left the server shortly afterwards. I don't know why, and no kick was caught before it went. I could not repeat the run on a clean client.
+- The fetch log of that run still showed the kill-switch paste being read. The built sniper contains no such address, and neither does anything it loads (checked on 1 January 2027). I believe the reads came from older stand loops that earlier test runs had left running on that client, and I have not confirmed that on a clean client.
+- Stand: **not run in game.** Checked only statically: it compiles, every `state = N` jump lands on a defined state, each flattened loop still has correct step predecessors, and the undefined-variable scan reports the same names as before.
+
+**Before the removal (commit `929eea8`, everything below was run on that build):**
 - Sniper: start-up with no kick and no chat, commands from the real bar with replies on the bar, wrong owner / stale / replayed commands ignored, handler error reporting, re-execution, owner branch on the main.
 - Stand: start-up and re-execution with `GunPrediction` off (both copies of the script body) and on (first copy only, the script never uses the second one there); owner branch on the main; commands from the real bar (`.laststomp`, `Whitelist!` / `Unwhitelist!` with valid, invalid and empty targets, `say`, `/e msg`, a position word, `drop`, `tp` with a bad target, a throwing command); exactly one reply per command after re-execution; wrong owner / stale / replayed commands ignored; stand discovery (with a status file I wrote to stand in for a second stand); the stand following its owner (measured 3.8 studs away).
 
