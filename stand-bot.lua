@@ -238,6 +238,18 @@ do
 						writeStatus()
 					end
 
+					-- True when the text the owner typed names the registered command. A command registered as "Summon!" also
+					-- answers to "summon": the trailing "!" is optional when typing. Any case on both sides.
+					function bus.Matches(typed, name)
+						typed = string.lower(typed)
+						name = string.lower(name)
+
+						if typed == name then
+							return true
+						end
+
+						return #name > 1 and string.sub(name, -1) == "!" and typed == string.sub(name, 1, -2)
+					end
 
 					-- True while this copy of the bot is the newest one (a re-execution replaces the token).
 					function bus.Alive()
@@ -1995,7 +2007,7 @@ do
 								local command = candidate.Command
 
 								if candidate.Type == "Basic" then
-									if text == command then
+									if DahoodBus.Matches(text, command) then
 										entry, kind = candidate, "Basic"
 
 										break
@@ -2003,7 +2015,8 @@ do
 								elseif candidate.Type == "Target" then
 									local prefixed = CustomPrefix == "!" and command .. "!" or CustomPrefix .. command
 
-									if firstWord == "[" .. command .. "]" or firstWord == string.lower(prefixed) then
+									-- "k! name" and plain "k name" both work.
+									if firstWord == "[" .. command .. "]" or firstWord == string.lower(prefixed) or firstWord == command then
 										entry, kind = candidate, "Target"
 
 										break
@@ -8992,7 +9005,7 @@ do
 								local command = candidate.Command
 
 								if candidate.Type == "Basic" then
-									if text == command then
+									if DahoodBus.Matches(text, command) then
 										entry, kind = candidate, "Basic"
 
 										break
@@ -9000,7 +9013,8 @@ do
 								elseif candidate.Type == "Target" then
 									local prefixed = CustomPrefix == "!" and command .. "!" or CustomPrefix .. command
 
-									if firstWord == "[" .. command .. "]" or firstWord == string.lower(prefixed) then
+									-- "k! name" and plain "k name" both work.
+									if firstWord == "[" .. command .. "]" or firstWord == string.lower(prefixed) or firstWord == command then
 										entry, kind = candidate, "Target"
 
 										break

@@ -798,6 +798,19 @@ DahoodBus = (function(botKind)
 		writeStatus()
 	end
 
+	-- True when the text the owner typed names the registered command. A command registered as "Summon!" also
+	-- answers to "summon": the trailing "!" is optional when typing. Any case on both sides.
+	function bus.Matches(typed, name)
+		typed = string.lower(typed)
+		name = string.lower(name)
+
+		if typed == name then
+			return true
+		end
+
+		return #name > 1 and string.sub(name, -1) == "!" and typed == string.sub(name, 1, -2)
+	end
+
 	return bus
 end)("sniper")
 
@@ -837,7 +850,7 @@ Create = function(i, l, O)
 				return
 			end
 
-			if Y.Text:lower() == i:lower() then
+			if DahoodBus.Matches(Y.Text, i) then
 				local ok, err = pcall(l, y)
 
 				if not ok then
@@ -870,7 +883,8 @@ CreateTargetAbility = function(i, R, g)
 			local l = _.Text:split(" ")
 			local _ = CustomPrefix == "!" and (i .. "!") or (CustomPrefix .. i)
 
-			if l[1]:lower() == _:lower() then
+			-- "K! name" and plain "k name" both work.
+			if l[1]:lower() == _:lower() or l[1]:lower() == i:lower() then
 				local _ = table.concat(l, " ", 2)
 				local W = _:split(",")
 				local _, l = {}, {}
@@ -947,14 +961,14 @@ CreateThings = function(i, l, O)
 
 			if type(i) == "table" then
 				for M, M in pairs(i) do
-					if Y == M:lower() then
+					if DahoodBus.Matches(Y, M) then
 						W = true
 
 						break
 					end
 				end
 			else
-				if Y == i:lower() then
+				if DahoodBus.Matches(Y, i) then
 					W = true
 				end
 			end
