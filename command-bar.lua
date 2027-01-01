@@ -295,7 +295,7 @@ local function submit(rawText: string)
             makefolder(BUS_DIR)
         end
 
-        lastId = math.max(lastId + 1, math.floor(tick() * 1000))
+        lastId = math.max(lastId + 1, DateTime.now().UnixTimestampMillis)
         table.insert(queue, { id = tostring(lastId), ts = os.time(), text = text })
         while #queue > QUEUE_SIZE do
             table.remove(queue, 1)
