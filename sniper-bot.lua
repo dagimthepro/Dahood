@@ -3138,9 +3138,7 @@ lib:AddConnection("Stepped", RunService.Heartbeat:Connect(function()
 		return
 	end
 
-	if LocalPlayer.PlayerGui.MainScreenGui.Crew.Settings.Frame.InnerFrame.List.Passenger.SwitchFrame.Switch and (math.abs(LocalPlayer.PlayerGui.MainScreenGui.Crew.Settings.Frame.InnerFrame.List.Passenger.SwitchFrame.Switch.Position.X.Scale) > 0.01 or math.abs(LocalPlayer.PlayerGui.MainScreenGui.Crew.Settings.Frame.InnerFrame.List.Passenger.SwitchFrame.Switch.Position.X.Offset) > 1) then
-		MainEvent:FireServer("PassengerSeatEnable")
-	end
+	-- The passenger-seat auto-toggle was removed here: its Crew settings path no longer exists (see CHANGES.md).
 
 	if LocalPlayer.Character:FindFirstChild("COMPart") then
 		LocalPlayer.Character.COMPart:Destroy()
