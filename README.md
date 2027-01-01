@@ -121,7 +121,7 @@ bar and configs. Numbers are clamped to their range.
 | `weapon_material` | ForceField | as `char_material` | same |
 | `weapon_hue`, `weapon_saturation` | 0, 0 | 0–360, 0–100 | same |
 | `shot_sound_enabled` | off | | Visuals → Audio → Shot sound |
-| `shot_sound` | Hitmarker | 15 sounds (`flags shot_sound` lists them) | same |
+| `shot_sound` | Hitmarker | 14 sounds (`flags shot_sound` lists them) | same |
 | `shot_sound_volume` | 50 | 0–100 (50 = volume 1.0) | same |
 | `shot_sound_mute_game` | on | mutes the gun's own sounds while enabled | same |
 | `world_time_enabled`, `world_time` | off, 14 | 0–24 | World → Lighting → Time |

@@ -1,8 +1,9 @@
 --!strict
 -- Sound ids for the local shot sound, copied from getgenv().hitsounds in
 -- deobfuscated (15). The duplicate "Lazer Beam" entry (same id as "Lazer") and
--- "None" were dropped. Not verified: Roblox made many older audio assets
--- private in 2022, so some of these may no longer play.
+-- "None" were dropped. Each id was loaded as a Sound in Da Hood (place version
+-- 3338, 2026-12-31): all of these loaded; "Neverlose" (7216848832) did not and
+-- was removed. Roblox can still make more of them private later.
 
 return {
     order = {
@@ -11,7 +12,6 @@ return {
         "Bubble",
         "Pop",
         "OSU",
-        "Neverlose",
         "Bameware",
         "skeet",
         "Rust",
@@ -28,7 +28,6 @@ return {
         ["Bubble"] = "rbxassetid://6534947588",
         ["Pop"] = "rbxassetid://198598793",
         ["OSU"] = "rbxassetid://7147454322",
-        ["Neverlose"] = "rbxassetid://7216848832",
         ["Bameware"] = "rbxassetid://3124331820",
         ["skeet"] = "rbxassetid://4817809188",
         ["Rust"] = "rbxassetid://5043539486",

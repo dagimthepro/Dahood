@@ -165,7 +165,7 @@ Worth keeping but **not ported yet** (follow-ups): crosshair; local hit markers 
 ### Outdated
 - The Juju 2025 script depends on the deleted `xander-999/juju` repository; a fresh install cannot fetch `api.lua` or its assets.
 - `jujudotlol` and `penguin-3` asset URLs return 404.
-- Several shot sound ids may no longer play, because Roblox made many older audio assets private in 2022.
+- One shot sound id (Neverlose, 7216848832) no longer loads in Da Hood and was removed. The other 14 load (checked in-game, see section 8).
 
 ### Duplicated
 - `da hood copies (1).lua` duplicates most of the main script; `juju v2 - da hood copies.lua` duplicates juju v2.
@@ -244,11 +244,27 @@ The smoke test loads the bundle and drives it:
 
 Two deliberate breakages (a misspelled property, a leaked connection) were caught by it.
 
+### In-game checks (2026-12-31)
+
+These were run on a live Da Hood client (place version 3338) through a Roblox MCP bridge, with Potassium v2.7.6. The build was loaded from this repository's raw URL.
+
+| Check | Result |
+|---|---|
+| Executor APIs | All present: `cloneref`, `gethui`, `getgenv`, the file API, `listfiles`, `delfile`, `setclipboard`, `setfpscap`, `getfpscap`, `getcustomasset`, `game:HttpGet` |
+| Where the menu goes | Potassium's `gethui()` returns `CoreGui.RobloxGui`, a ScreenGui, so the menu's ScreenGui is nested inside it. It still renders above the game, and the toast container and command bar sit where they should |
+| Menu | Renders (screenshot). Its state afterwards showed that, during live play, the window had been dragged, a dropdown list had opened at the right size for 5 options, and the menu had been closed |
+| Gun structure | `[Revolver]` and `[P90]` tools in the server contain `Ammo` (IntValue), `Default` (MeshPart), `Handle` and a `ShootSound` |
+| `BodyEffects.LastDamager` | Present, ObjectValue |
+| Skin textures | 70 of 70 load |
+| Shot sounds, loaded as Sounds | 14 of 15 load; Neverlose does not and was removed. `ContentProvider:PreloadAsync` is not a reliable test for audio: it reported the opposite for two control ids |
+| Startup | The script's notification counter (read from memory) was 1: the startup notice was created and no error notices followed, so every feature started. The notice had expired before the first screenshot |
+| Console | Executor `print`/`warn` do not reach the in-game `LogService` under this setup, so the startup log line could not be read back |
+
 **Not verified:**
-- **Nothing was run in Roblox or in Da Hood.** The mock does not simulate layout (automatic sizes, list layouts), rendering, replication or deferred signal mode. So menu layout, fonts and icons have not been seen. Behaviour in the live game is not verified.
-- Da Hood specifics are taken from the old scripts and not checked on the current build: the `Default` mesh and `Ammo` value inside guns, `BodyEffects.LastDamager`, the skin texture ids and the sound ids.
-- Whether your executor's `getcustomasset` accepts the generated font-family JSON.
-- Whether `setfpscap(60)` matches your previous cap when `getfpscap` is missing.
+- How the startup notice looks on screen (it had expired before the first screenshot).
+- Anything that needs input on the live client: the menu key through the real input pipeline, the command bar, the toggles' effects, configs on disk, unload and re-execute. These were run only in the mock runtime. They were not forced on the live client while it was being played.
+- Shot sound and gun muting with a gun equipped, and the skin changer on a held gun.
+- Damage notifications on a real hit.
+- Whether `getcustomasset` accepts the generated font-family JSON (no font files were provided).
 - Whether Roblox still honours `excludeFullGames=true` on the server list (full servers are filtered locally anyway).
-- The exact order in which Roblox delivers one key press to UserInputService and ContextActionService. The key handling is written to work with either order.
 - Anything in `i.e-z.host`, `UP.lua` or the deleted `api.lua` (see section 0).
