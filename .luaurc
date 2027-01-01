@@ -1,0 +1,9 @@
+{
+    "languageMode": "nonstrict",
+    "aliases": {
+        "Experiences": "./src/Experiences",
+        "Loader": "./src/Loader",
+        "Menu": "./src/Menu",
+        "Shared": "./src/Shared"
+    }
+}
