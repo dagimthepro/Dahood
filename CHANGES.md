@@ -1,0 +1,86 @@
+# Bots and the `;` bar: what changed
+
+## Using it
+
+1. Keep your own loader for each bot. It keeps setting what it set before (`getgenv()._`, `Owner`, `Whitelist`, and `Configuration` for the sniper or `_C` for the stand). Point it at:
+   - `https://raw.githubusercontent.com/dagimthepro/Dahood/main/sniper-bot.lua`
+   - `https://raw.githubusercontent.com/dagimthepro/Dahood/main/stand-bot.lua`
+2. Run it on the main account (`Owner` equal to the main's username). The bot does not start there. The `;` bar loads instead. Press `;`, type a command, press Enter. `Esc` closes the bar. Replies from the bots show under it.
+3. Run the same loader on every bot account. They listen to the bar.
+
+The bar loads from `.../main/command-bar.lua`. Set `getgenv().DahoodBarUrl` before running to load a different copy.
+
+The main and the bots must run on the same PC, because they talk through the executor workspace folder `dahood_bus/`. (Measured with two clients on one Potassium install: one wrote a file and the other read it.)
+
+## How the bar reaches the bots
+
+- The bar writes `dahood_bus/cmd.json`: `{"v":1,"owner":"<main name, lowercase>","cmds":[{"id":"<UTC ms>","ts":<os.time()>,"text":"..."}]}`. It keeps the last 16 commands.
+- A bot polls the file about every 0.1 s. It accepts a command only when the owner matches its own `Owner`, the id is newer than the last one it saw, and `ts` is at most 30 s old. Commands that were already in the file when the bot started are not replayed.
+- Each bot writes `dahood_bus/bot_<name>_<kind>.json` about once a second (`kind` is `sniper` or `stand`). The bar counts a bot as online when that file is less than 6 s old and the owner matches, and shows the bot's replies.
+- Commands are typed exactly as they were in chat (`Whitelist! name`, `.laststomp`, `/e msg` for the stand's owner commands). Nothing goes through Roblox chat.
+
+## sniper-bot.lua (from `stando_sniper_bot.lua`)
+
+Changed:
+- Owner branch: on the main account it loads the bar and returns before anything else.
+- The three command registrars (`Create`, `CreateTargetAbility`, `CreateThings`) read the bus instead of `TextChatService`. Handlers are untouched.
+- Replies that used to go to public chat go to the bar. A handler that throws now reports the error to the bar (the uploaded code warned with the wrong variable, so the error was lost).
+- The per-frame `Stepped` loop died on its first line on the current Da Hood UI (`InnerFrame` no longer exists in the Crew settings), so camera, animation priority, AntiStomp and custom animation code after it never ran. The block only toggled the vehicle passenger-seat setting. It is removed, not ported: firing `PassengerSeatEnable` does not move the new switch, so a port would fire the remote every frame.
+- Void modes `Lerp` (used an undefined `Character`) and `Custom` (compared the wrong variable) fixed.
+- Re-running the script now disconnects the previous run's connections (the Handler library reset its own table on load).
+- Removed: the third-party chat control, see below.
+
+## stand-bot.lua (from `deobfuscated (14).lua`)
+
+The uploaded file could not run at all. Damage found and repaired, all checked against the uploaded lines:
+- Every generic `for` step in the start-up state machine was written as `k, v = (forIterN(...))`. The parentheses cut the call to one value, so `v` was always nil and the first loop (owner search) died with "attempt to index nil". 8 places.
+- The clean-up of an earlier run (re-executing the script) was two loops that jumped to each other's start. The first crashed with "attempt to call a nil value", the second restarted after every item. Replaced by a plain loop.
+- The gate string was corrupted in the decompile (`bai >.+ | If you pay`). The script now accepts both spellings.
+- The second copy of the script body (used before noon when `GunPrediction` is off) had two start-up loops with a broken second pass reading variables nothing assigns.
+- Undefined variables in the command dispatcher (`s7_1`, `s12_2`, `s10`, `s11`) are gone with the dispatcher rewrite.
+- `AnimPlayReturn` was called by the Annoy moves but never defined. Rebuilt from `AnimPlay`'s `ReturnCurrent` option and the four call sites. Treat it as a reconstruction.
+- The six fog moves use `FogSpeed`, `FogDistance`, `FogOffsets`. Those numbers are not anywhere in the file. The moves now say so on the bar instead of throwing every frame. Restoring them needs the original values.
+
+Bus changes:
+- Owner branch, bus client, and a dispatcher that replaces the `TextChatService` listener. Order is the same as before: position words, registered commands (first match wins), then `tp / to / goto / drop / throw`.
+- Empty targets are refused (`gplr("")` used to pick the first eligible player).
+- The owner's `/e ...` commands (`q`, `w`, `msg`, `heal`, `song`, `re`, `rj`, `q1`..`q3`) are typed into the bar the same way.
+- The hidden chat handshake that let stands of one owner find each other is replaced by a peer scan of `dahood_bus/`.
+- The whispers to the owner ("Last stomp enabled/disabled") go to the bar. About 120 other feature messages (announcements the bot makes as part of a command) still use public chat, as before.
+
+## Removed: chat control by third parties (both bots)
+
+The uploaded bots read three remote lists of user ids (about 3,300, 1,000 and 70 accounts, fetched from paste sites and refreshed every second in the sniper and every 30 s in the stand). Any listed account could command every copy of the bot through public chat:
+- kick the bot, crash it (`while true do end`), ban, reset, rejoin, bring, make it drop cash (`DropMoney 15000`), make it speak;
+- on the stand, the top tier could also use `!steal`, which made the listed account the stand's owner.
+
+Both listeners and the list refresh are removed. Only the owner, through the bar, can command the bots. Whitelisted players can no longer command them either. Neither of your account ids was in a list.
+
+## Left as it was: your call
+
+These are in the uploaded files and still run. I did not touch them because you asked for nothing beyond the fixes.
+- **Telemetry.** On start the bots post to a Discord webhook embedded in the script: username, display name, user id, account age, JobId and join links. I measured that payload on the sniper; the stand's code builds the same fields plus the executor name.
+- **Remote kill switch.** Both bots poll a paste every 10 s. If its text contains "Yes" the bot kicks itself and posts to the webhook. It currently says something else.
+- **Remote gate on the stand.** At start the stand fetches a file from a third-party GitHub repo. If it does not contain ` |  |` the stand kicks you with "Expired encrypt code". It currently passes.
+- **Remote lists.** `loadstring` of one-line loaders from paste sites for the sniper's freeze list (about 80 ids), shield, premium and exclusive lists. The lists only matter to the removed chat control and to the sniper's freeze loop.
+- **Start-up side effects of the stand.** It kills the alt's character once, sets `FallenPartsDestroyHeight` to `-inf`, zeroes the gun and block animation ids, lowers quality, removes shadows and fog, and creates an invisible `Float` part.
+
+Each of these can be removed with a few lines. Say which.
+
+## Not restorable from the uploaded files
+
+- Stand: `FogSpeed`/`FogDistance`/`FogOffsets`; `AutoMod` (the config key is `AntiMod`, but the check reads a variable nothing sets, so the feature is off); `Mod_Alert` (its list is lost); `follow` (nil, acts as false).
+- Sniper: `ModTable` (user ids of mods for the kick-on-mod check) is never assigned, so that one check is off. The group-based check below it still runs.
+
+## Bugs in the uploaded logic, not changed
+
+- Stand, "last stomp" aura: `player.Character.HumanoidRootPart` is indexed for every player within the loop, so a player without a character throws every frame while your owner is knocked out. `KO(u58).Value` has the same problem when the owner has no character.
+- Stand: the bring flow calls `StompOffset(u65)` with `u65` nil unless a stomp command set it.
+
+## What was tested in game, and what was not
+
+Tested on two live Da Hood clients on one PC (main `RusticCactus44`, bot `RapidOtter325`), with kicks, chat, webhooks and a few money and crew remotes blocked and logged on the bot. The test configs were mine, not yours:
+- Sniper: start-up with no kick and no chat, commands from the real bar with replies on the bar, wrong owner / stale / replayed commands ignored, handler error reporting, re-execution, owner branch on the main.
+- Stand: start-up and re-execution with `GunPrediction` off (both copies of the script body) and on (first copy only, the script never uses the second one there); owner branch on the main; commands from the real bar (`.laststomp`, `Whitelist!` / `Unwhitelist!` with valid, invalid and empty targets, `say`, `/e msg`, a position word, `drop`, `tp` with a bad target, a throwing command); exactly one reply per command after re-execution; wrong owner / stale / replayed commands ignored; stand discovery (with a status file I wrote to stand in for a second stand); the stand following its owner (measured 3.8 studs away).
+
+Not tested: the sniper's attack logic (target acquisition, shooting, stomping, void modes) and the stand's combat features (attack modes, gun modes, summon poses, fly, auras) against real players. Only the start-up and command paths were exercised.
