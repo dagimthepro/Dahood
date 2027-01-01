@@ -426,7 +426,7 @@ do
 			elseif state == 14 then
 				local v173
 
-				v173, v36 = (forIter(forState, forControl))
+				v173, v36 = forIter(forState, forControl)
 
 				if v173 == nil then
 					state = 15
@@ -469,7 +469,7 @@ do
 			elseif state == 20 then
 				local v175
 
-				v175, v36 = (forIter2(forState2, forControl2))
+				v175, v36 = forIter2(forState2, forControl2)
 
 				if v175 == nil then
 					state = 21
@@ -730,7 +730,7 @@ do
 			if state == 31 then
 				local v183
 
-				v183, v82 = (forIter3(forState3, forControl3))
+				v183, v82 = forIter3(forState3, forControl3)
 
 				if v183 == nil then
 					state = 32
@@ -1402,7 +1402,7 @@ do
 			if state == 43 then
 				local v272
 
-				v272, v142 = (forIter4(forState4, forControl4))
+				v272, v142 = forIter4(forState4, forControl4)
 
 				if v272 == nil then
 					state = 44
@@ -7779,7 +7779,7 @@ do
 			elseif state == 54 then
 				local v766
 
-				v766, v146 = (forIter5(forState5, forControl5))
+				v766, v146 = forIter5(forState5, forControl5)
 
 				if v766 == nil then
 					state = 116
@@ -7878,7 +7878,7 @@ do
 			if state == 67 then
 				local v769
 
-				v769, v101 = (forIter6(forState6, forControl6))
+				v769, v101 = forIter6(forState6, forControl6)
 
 				if v769 == nil then
 					state = 68
@@ -8556,7 +8556,7 @@ do
 			elseif state == 80 then
 				local v858
 
-				v858, v154 = (forIter7(forState7, forControl7))
+				v858, v154 = forIter7(forState7, forControl7)
 
 				if v858 == nil then
 					state = 81
@@ -14992,7 +14992,7 @@ do
 			elseif state == 98 then
 				local v1355
 
-				v1355, v160 = (forIter8(forState8, forControl8))
+				v1355, v160 = forIter8(forState8, forControl8)
 
 				if v1355 == nil then
 					state = 99
