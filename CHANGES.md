@@ -62,7 +62,7 @@ These are in the uploaded files and still run. I did not touch them because you 
 - **Telemetry.** On start the bots post to a Discord webhook embedded in the script: username, display name, user id, account age, JobId and join links. I measured that payload on the sniper; the stand's code builds the same fields plus the executor name.
 - **Remote kill switch.** Both bots poll a paste every 10 s. If its text contains "Yes" the bot kicks itself and posts to the webhook. It currently says something else.
 - **Remote gate on the stand.** At start the stand fetches a file from a third-party GitHub repo. If it does not contain ` |  |` the stand kicks you with "Expired encrypt code". It currently passes.
-- **Remote lists.** `loadstring` of one-line loaders from paste sites for the sniper's freeze list (about 80 ids), shield, premium and exclusive lists. The lists only matter to the removed chat control and to the sniper's freeze loop.
+- **Remote code.** The bots run whatever these pages return through `loadstring(game:HttpGet(...))`: the user-id lists (pastes on i.e-z.host that point at files in a third-party GitHub repo; about 80, 1,000, 3,300 and 70 ids across the two bots), the stand's `Annc` (announcement text, at start) and `Promo` (promo codes, when you run `Code!`) from `XK5NG.github.io`. I read them from the game client, because my sandbox was refused by the paste site. Today they are plain `return {...}` tables. Whoever controls those pages can change them into code that runs in your client.
 - **Start-up side effects of the stand.** It kills the alt's character once, sets `FallenPartsDestroyHeight` to `-inf`, zeroes the gun and block animation ids, lowers quality, removes shadows and fog, and creates an invisible `Float` part.
 
 Each of these can be removed with a few lines. Say which.
@@ -76,6 +76,7 @@ Each of these can be removed with a few lines. Say which.
 
 - Stand, "last stomp" aura: `player.Character.HumanoidRootPart` is indexed for every player within the loop, so a player without a character throws every frame while your owner is knocked out. `KO(u58).Value` has the same problem when the owner has no character.
 - Stand: the bring flow calls `StompOffset(u65)` with `u65` nil unless a stomp command set it.
+- Stand: the per-part noclip connections are created with `CreateSingleConnection(name, RunService.Stepped:Connect(...))`, which drops the connection without storing it when the name is taken. Re-executing the script therefore leaves a few of them running until you rejoin. They only set `CanCollide` once a second on parts that still exist.
 
 ## What was tested in game, and what was not
 
