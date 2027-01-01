@@ -365,8 +365,16 @@ do
 					state = 8
 				end
 			elseif state == 8 then
-				v27, v28, v29 = pairs(getgenv().GlobalConnection)
-				state = 19
+				-- Disconnect what an earlier run of this script left behind.
+				for _, old in pairs(getgenv().GlobalConnection) do
+					pcall(function()
+						if old.Disconnect then
+							old:Disconnect()
+						end
+					end)
+				end
+
+				state = 21
 			elseif state == 9 then
 				GunPrediction = 0
 				AutoPrediction = getgenv()._C.AutoPrediction
@@ -405,8 +413,16 @@ do
 					state = 12
 				end
 			elseif state == 12 then
-				v30, v31, v32 = pairs(getgenv().GlobalConnection)
-				state = 13
+				-- Disconnect what an earlier run of this script left behind.
+				for _, old in pairs(getgenv().GlobalConnection) do
+					pcall(function()
+						if old.Disconnect then
+							old:Disconnect()
+						end
+					end)
+				end
+
+				state = 15
 			end
 		elseif state <= 15 then
 			if state == 13 then
