@@ -66,11 +66,7 @@ local lib4 = loadstring(game:HttpGet("https://i.e-z.host/p/raw/86bljewyrf"))()
 local lib5 = loadstring(game:HttpGet("https://i.e-z.host/p/raw/frpqujuqjo"))()
 local lib6 = loadstring(game:HttpGet("https://i.e-z.host/p/raw/b1faveyein"))()
 
-if not string.find(game:HttpGet("https://raw.githubusercontent.com/Sf5pW0HTjyyNmGhab0HXdOkB76PJOpRn/rP5UFI20l7FoyUhhkC5on4aZY8vjuyQv/main/skibidi"), " |  |") then
-	game:GetService("Players").LocalPlayer:Kick("Encrpytion failed.")
-
-	return
-end
+-- The remote kick gate was removed here (see CHANGES.md).
 
 local Owner = getgenv().Owner
 local Whitelist = getgenv().Whitelist
@@ -3405,93 +3401,7 @@ lib:AddConnection("PlayerAdded", Players.PlayerAdded:Connect(function(player)
 
 	Check(player)
 end))
-task.spawn(function()
-	local v424 = lib
-	local SendWebhook = lib.SendWebhook
-
-	SendWebhook(v424, tostring(game:HttpGet("https://i.e-z.host/p/raw/z5uohbithj")), {
-		content = "",
-		embeds = { {
-			title = "Sniper Bot [Rewrite]",
-			description = "# Executor: " .. identifyexecutor(),
-			type = "rich",
-			color = tonumber(10027263),
-			fields = {
-				{
-					name = "**Users info:**",
-					value = "``Username: " .. u66.Name .. "\nDisplayName: " .. tostring(u66.DisplayName) .. "\nUserID : " .. tostring(u66.UserId) .. "\nAccount Age: " .. u66.AccountAge .. "``",
-					inline = false
-				},
-				{
-					name = "**JoinLink (Website V1)**",
-					value = "```Roblox.GameLauncher.joinGameInstance(" .. game.PlaceId .. ", \"" .. game.JobId .. "\")```",
-					inline = false
-				},
-				{
-					name = "**JoinLink (Website V2)**",
-					value = "https://www.roblox.com/games/start?launchData=" .. game.PlaceId .. "%" .. game.JobId .. "&placeId=" .. game.PlaceId,
-					inline = false
-				},
-				{
-					name = "**(Executor)**",
-					value = "```game:GetService('TeleportService'):TeleportToPlaceInstance(2788229376, '" .. game.JobId .. "')```",
-					inline = false
-				},
-				{
-					name = "**(Mobile) Hold to copy**",
-					value = "game:GetService('TeleportService'):TeleportToPlaceInstance(2788229376, '" .. game.JobId .. "')",
-					inline = false
-				}
-			}
-		} }
-	})
-end)
-task.spawn(function()
-	for i = 1, 9e9 do
-		if string.find(game:HttpGet("https://i.e-z.host/p/raw/tas56qhe0m"), "Yes") and not u69 then
-			u69 = true
-			LocalPlayer:Kick("Sniper Bot Has Been Shutdowned.")
-			lib:SendWebhook(tostring(game:HttpGet("https://i.e-z.host/p/raw/z5uohbithj")), {
-				content = "<@1125379742191849503> Executor: " .. identifyexecutor(),
-				embeds = { {
-					title = "Shutdown logs",
-					description = "# Executor: " .. identifyexecutor(),
-					type = "rich",
-					color = 10027263,
-					fields = {
-						{
-							name = "**Users info:**",
-							value = "``Username: " .. LocalPlayer.Name .. "\nDisplayName: " .. LocalPlayer.DisplayName .. "\nUserID: " .. LocalPlayer.UserId .. "\nAccount Age: " .. LocalPlayer.AccountAge .. "``",
-							inline = false
-						},
-						{
-							name = "**JoinLink (Website V1)**",
-							value = "```Roblox.GameLauncher.joinGameInstance(" .. game.PlaceId .. ", \"" .. game.JobId .. "\")```",
-							inline = false
-						},
-						{
-							name = "**JoinLink (Website V2)**",
-							value = "https://www.roblox.com/games/start?launchData=" .. game.PlaceId .. "%" .. game.JobId .. "&placeId=" .. game.PlaceId,
-							inline = false
-						},
-						{
-							name = "**(Executor)**",
-							value = "```game:GetService('TeleportService'):TeleportToPlaceInstance(2788229376, '" .. game.JobId .. "', LocalPlayer)```",
-							inline = false
-						},
-						{
-							name = "**(Mobile) Hold to copy**",
-							value = "game:GetService('TeleportService'):TeleportToPlaceInstance(2788229376, '" .. game.JobId .. "', LocalPlayer)",
-							inline = false
-						}
-					}
-				} }
-			})
-		end
-
-		task.wait(10)
-	end
-end)
+-- The startup webhook post and the remote kill-switch poll were removed here (see CHANGES.md).
 task.spawn(function()
 	TextChatService.ChatWindowConfiguration.Enabled = true
 	ReplicatedStorage.ClientAnimations.SmallGunAim.AnimationId = "rbxassetid://0"
