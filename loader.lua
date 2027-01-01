@@ -30,7 +30,7 @@ local DEFAULT_WHITELIST = {}
 -- The values are mine, not yours: they are valid for how the bot uses them (checked in its code)
 -- but none of them is tuned. Edit what you care about.
 local DEFAULT_SNIPER = {
-    Guns = { "Rifle" },                 -- pieces of shop item names, e.g. "Rifle" matches [Rifle]
+    Guns = { "Aug" },                   -- pieces of shop item names, e.g. "Rifle" matches [Rifle]
     Strafe = "Normal",                  -- "Normal" or "Random" (anything else makes the bot kick itself)
     Void = "Unhittable",                -- "Unhittable", "Rotation", "Lerp", "Custom" or "Meta"
     CFrame = { 100000, 100000, 100000 }, -- only read when Void = "Custom": x range, y, z range
@@ -61,12 +61,15 @@ local DEFAULT_SNIPER = {
     Delay = 5,
     OnKilled = false,
     Message = { "gg" },
-    SummonPrefix = "Summon!",           -- the text that summons the bot (typed into the bar)
-    VoidingPrefix = "Voiding!",
+    SummonPrefix = "S",                 -- the text that summons the bot (typed into the bar)
+    VoidingPrefix = "V",                -- the text that sends the bot into the void (typed into the bar)
+    SpreadPrefix = "SS",                -- summon on a circle around you, then walk with you ("ss name" follows that player)
+    FormationRadius = 7,                -- studs between you (or the player followed) and the bots on the circle
+    FollowEmote = 131108940793568,      -- emote id the bots play while you stand still after ss; false turns it off
     AutoMod = false,                    -- not read by this build of the bot
     CrewID = false,                     -- your crew's id (number) for the Crew! command
     VoidView = false,
-    AntiStomp = false,
+    AntiStomp = true,
     LowGraphic = false,                 -- not read by this build of the bot
     HideScreen = false,
     CustomPrefix = "!",
@@ -80,7 +83,7 @@ local DEFAULT_STAND = {
     CrewID = false,                     -- your crew's id (number) for the Crew! command
     Attack = "Light",                   -- "Light" or "Heavy"
     TPMode = "Cart",                    -- "Cart" or "Knock"
-    GunMode = "LMG",                    -- "LMG", "Rifle", "Aug" or "Aug, Rifle"
+    GunMode = "Aug",                    -- "LMG", "Rifle", "Aug" or "Aug, Rifle"
     FlyMode = "Glide",                  -- "FlyV1", "FlyV2", "Glide", "Heaven" or "Hover" (plus the YBA modes)
     Position = "Under",                 -- "Under", "Alt" or "Walk"
     Resolver = false,
@@ -89,14 +92,14 @@ local DEFAULT_STAND = {
     MaskMode = "Skull",                 -- "Breathing", "Hockey", "Ninja", "Paintball", "Pumpkin", "Riot", "Skull", "Surgeon"
     AntiStomp = false,
     StandMode = "TheWorld",             -- "TheWorld", "Star Platinum: The World", "King Crimson", "Killer Queen", "D4C", "MIH", ...
-    Smoothing = false,
+    Smoothing = true,
     AttackMode = "Sky",                 -- "Sky" or "Under"
     CustomName = "stand",               -- only used inside the stand's own messages
     Hidescreen = false,
     SummonPoses = false,                -- "Pose1", "Pose2", "Pose3" or false
     LowGraphics = false,
     CustomPrefix = "!",
-    CustomSummon = "Summon!",           -- the text that summons the stand (typed into the bar)
+    CustomSummon = "S",                 -- the text that summons the stand (typed into the bar)
     GunPrediction = 0,                  -- seconds added to your ping when the stand aims a gun
     AutoPrediction = true,              -- true: attack prediction = ping + AttackAutoPrediction; false: AttackPrediction
     AttackDistance = 75,                -- not read by this build of the bot
@@ -579,6 +582,8 @@ local function choose(kind: string)
 
     launched = true
     genv.__DahoodLoaderLastId = id
+    -- The bar reads this to show the commands of the bot that was picked.
+    genv.DahoodSelectedKind = kind
     unload()
 
     -- The alts stop accepting it after LAUNCH_FRESH seconds; drop the file if nobody replaced it.

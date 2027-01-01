@@ -111,6 +111,22 @@ local LowGraphic = getgenv().Configuration.LowGraphic
 local HideScreen = getgenv().Configuration.HideScreen
 local CustomPrefix = getgenv().Configuration.CustomPrefix
 local Fpscap = getgenv().Configuration.Fpscap
+
+-- Settings for the circle formation, the follow mode and the idle emote. Each one is optional, so a
+-- Configuration table from an older loader still works.
+local Dh = {
+	SpreadPrefix = getgenv().Configuration.SpreadPrefix or "SS",
+	Radius = tonumber(getgenv().Configuration.FormationRadius) or 7,
+	FollowEmote = getgenv().Configuration.FollowEmote,
+	-- false after the exit command: the game hooks below then pass everything through untouched.
+	Active = true,
+	Exiting = false,
+}
+
+if Dh.FollowEmote == nil then
+	Dh.FollowEmote = 131108940793568
+end
+
 local protectgui_ = protectgui or syn and syn.protect_gui or function()
 end
 local Players = lib:CloneRef("Players")
@@ -252,6 +268,22 @@ local raycastParams = RaycastParams.new()
 
 raycastParams.FilterType = Enum.RaycastFilterType.Blacklist
 raycastParams.FilterDescendantsInstances = { LocalPlayer.Character }
+
+-- Values this script changes on the client are recorded once, so the exit command can put them back.
+if type(getgenv().DahoodOriginals) ~= "table" then
+	getgenv().DahoodOriginals = { FallenPartsDestroyHeight = Workspace.FallenPartsDestroyHeight, FFlags = {} }
+
+	if getfflag then
+		for _, flag in ipairs({ "S2PhysicsSenderRate", "NextGenReplicatorEnabledWrite4" }) do
+			local okFlag, value = pcall(getfflag, flag)
+
+			if okFlag and type(value) == "string" and value ~= "" then
+				getgenv().DahoodOriginals.FFlags[flag] = value
+			end
+		end
+	end
+end
+
 Workspace.FallenPartsDestroyHeight = (0/0)
 
 if not isfolder("sniper bot") then
@@ -498,7 +530,7 @@ Get_Player = function(i, a)
 
 		if y or a then
 			if not (W or g == LocalPlayer) then
-				if not u91 and table.find(Whitelist, g.UserId) then
+				if not u91 and (table.find(Whitelist, g.UserId) or DhIsBot(g)) then
 					return nil, "whitelist"
 				elseif table.find(lib6, g.UserId) and not u128 and not u91 then
 					return nil, "exclusive"
@@ -521,7 +553,7 @@ GetPlayersInRange = function()
 	end
 
 	for R, R in pairs(Players:GetPlayers()) do
-		if R ~= LocalPlayer and not table.find(t3, R.UserId) and not table.find(Whitelist, R.UserId) and not table.find(lib6, R.UserId) and R.Character and R.Character:FindFirstChild("HumanoidRootPart") and (not (R.Character:FindFirstChild("BodyEffects") and R.Character.BodyEffects:FindFirstChild("K.O") and R.Character.BodyEffects["K.O"].Value)) and not R.Character:FindFirstChild("GRABBING_CONSTRAINT") and (u66.Character.HumanoidRootPart.Position - R.Character.HumanoidRootPart.Position).Magnitude <= AuraRange and (not (R:FindFirstChild("DataFolder") and R.DataFolder:FindFirstChild("Information") and R.DataFolder.Information:FindFirstChild("Crew") and tonumber(R.DataFolder.Information.Crew.Value)) or tonumber(R.DataFolder.Information.Crew.Value) ~= CrewID) and not R.Character:FindFirstChildOfClass("ForceField") then
+		if R ~= LocalPlayer and not DhIsProtected(R) and not table.find(t3, R.UserId) and not table.find(Whitelist, R.UserId) and not table.find(lib6, R.UserId) and R.Character and R.Character:FindFirstChild("HumanoidRootPart") and (not (R.Character:FindFirstChild("BodyEffects") and R.Character.BodyEffects:FindFirstChild("K.O") and R.Character.BodyEffects["K.O"].Value)) and not R.Character:FindFirstChild("GRABBING_CONSTRAINT") and (u66.Character.HumanoidRootPart.Position - R.Character.HumanoidRootPart.Position).Magnitude <= AuraRange and (not (R:FindFirstChild("DataFolder") and R.DataFolder:FindFirstChild("Information") and R.DataFolder.Information:FindFirstChild("Crew") and tonumber(R.DataFolder.Information.Crew.Value)) or tonumber(R.DataFolder.Information.Crew.Value) ~= CrewID) and not R.Character:FindFirstChildOfClass("ForceField") then
 			table.insert(i, R)
 		end
 	end
@@ -693,6 +725,11 @@ DahoodBus = (function(botKind)
 	end
 
 	local function writeStatus()
+		-- A copy that was replaced or has exited must not rewrite the status file.
+		if genv[tokenKey] ~= token then
+			return
+		end
+
 		pcall(function()
 			if not isfolder(DIR) then
 				makefolder(DIR)
@@ -811,10 +848,313 @@ DahoodBus = (function(botKind)
 		return #name > 1 and string.sub(name, -1) == "!" and typed == string.sub(name, 1, -2)
 	end
 
+	-- True while this copy of the bot is the newest one (a re-execution or the exit command replaces the token).
+	function bus.Alive()
+		return genv[tokenKey] == token
+	end
+
+	-- Names of the other bots of this owner of the given kind ("sniper" or "stand") that report in through the bus
+	-- folder right now (fresh status file). Used for the circle formation and for the bots' own whitelist.
+	function bus.Peers(kind)
+		local names = {}
+
+		if type(listfiles) ~= "function" or not isfolder(DIR) then
+			return names
+		end
+
+		local mine = ownerKey()
+		local okList, files = pcall(listfiles, DIR)
+
+		if not okList or type(files) ~= "table" then
+			return names
+		end
+
+		for _, path in ipairs(files) do
+			local base = string.match(path, "[^/\\]+$") or path
+
+			if string.match(base, "^bot_.+_" .. kind .. "%.json$") then
+				local okRead, raw = pcall(readfile, path)
+				local okJson, data = false, nil
+
+				if okRead then
+					okJson, data = pcall(function()
+						return HttpService:JSONDecode(raw)
+					end)
+				end
+
+				if okJson and type(data) == "table" and data.owner == mine and data.kind == kind
+					and type(data.bot) == "string" and data.bot ~= botName
+					and math.abs(os.time() - (tonumber(data.t) or 0)) <= 6 then
+					table.insert(names, data.bot)
+				end
+			end
+		end
+
+		return names
+	end
+
+	-- Ends this bot's poll loop and removes its status file, so the bar stops counting it. Yields briefly, so call it
+	-- from its own thread.
+	function bus.Quit()
+		if genv[tokenKey] == token then
+			genv[tokenKey] = nil
+		end
+
+		task.wait(0.4)
+
+		pcall(function()
+			if isfile(botFile) then
+				delfile(botFile)
+			end
+		end)
+	end
+
+	-- The command list this bot publishes for the bar (autofill and help): dahood_bus/cmds_<kind>.json.
+	-- Every registration calls bus.Note; the file is written once the registrations are done.
+	local catalog = {}
+	local catalogSeen = {}
+
+	-- commandType: "basic" (no arguments), "target" (player names) or "args" (anything else).
+	-- takesPlayer marks an "args" command that also accepts a player name.
+	function bus.Note(commandType, name, takesPlayer)
+		local key = commandType .. ":" .. string.lower(name)
+
+		if catalogSeen[key] then
+			return
+		end
+
+		catalogSeen[key] = true
+		table.insert(catalog, { n = name, k = commandType, p = (commandType == "target" or takesPlayer == true) or nil })
+	end
+
+	function bus.PublishCatalog()
+		pcall(function()
+			if not isfolder(DIR) then
+				makefolder(DIR)
+			end
+
+			writefile(DIR .. "/cmds_" .. botKind .. ".json", HttpService:JSONEncode({
+				v = 1,
+				kind = botKind,
+				t = os.time(),
+				cmds = catalog
+			}))
+		end)
+	end
+
 	return bus
 end)("sniper")
 
 BotReply = DahoodBus.Reply
+
+-- Bots of this owner ---------------------------------------------------------------------------------------------
+-- The other bots (sniper and stand accounts that report through the bus folder) are known by name from their status
+-- files. They are protected like the owner: the aura, the attack commands and the sentry leave them alone, and
+-- both whitelists always contain them.
+
+-- Lowercase names of the other bots.
+DhBotNames = {}
+-- Every sniper bot's name, this one included, sorted: all bots agree on who stands where on the ring.
+DhRoster = { LocalPlayer.Name }
+
+DhRefreshBots = function()
+	local names = {}
+	local roster = { LocalPlayer.Name }
+
+	for _, name in ipairs(DahoodBus.Peers("sniper")) do
+		names[string.lower(name)] = true
+		table.insert(roster, name)
+	end
+
+	for _, name in ipairs(DahoodBus.Peers("stand")) do
+		names[string.lower(name)] = true
+	end
+
+	table.sort(roster, function(a, b)
+		return string.lower(a) < string.lower(b)
+	end)
+
+	DhBotNames = names
+	DhRoster = roster
+end
+
+DhIsBot = function(player)
+	return player ~= nil and player ~= LocalPlayer and DhBotNames[string.lower(player.Name)] == true
+end
+
+-- The owner, this bot and every other bot.
+DhIsProtected = function(player)
+	return player ~= nil and (player == u66 or player == LocalPlayer or DhIsBot(player))
+end
+
+-- Puts the owner and the bots on the normal whitelist and on the aura whitelist, by user id.
+DhSyncWhitelists = function()
+	local ids = {}
+
+	if u66 then
+		table.insert(ids, u66.UserId)
+	end
+
+	for _, player in ipairs(Players:GetPlayers()) do
+		if DhIsBot(player) then
+			table.insert(ids, player.UserId)
+		end
+	end
+
+	for _, id in ipairs(ids) do
+		if not table.find(Whitelist, id) then
+			table.insert(Whitelist, id)
+		end
+
+		if not table.find(t3, id) then
+			table.insert(t3, id)
+		end
+	end
+end
+
+task.spawn(function()
+	while DahoodBus.Alive() do
+		pcall(DhRefreshBots)
+		pcall(DhSyncWhitelists)
+		task.wait(1)
+	end
+end)
+
+-- Where this bot stands on the ring around `center` (a player): bots are spread evenly, starting in front of the
+-- person, so with four bots they take front, left, back and right. faceCenter: look at the person (summon), or
+-- look the way the person looks (follow). Only the person's heading is used, never their tilt.
+DhRingCFrame = function(center, faceCenter)
+	local root = center and center.Character and center.Character:FindFirstChild("HumanoidRootPart")
+
+	if not root then
+		return nil
+	end
+
+	local count = #DhRoster
+	local index = 0
+
+	for position, name in ipairs(DhRoster) do
+		if name == LocalPlayer.Name then
+			index = position - 1
+
+			break
+		end
+	end
+
+	-- Neighbours stay at least 4 studs apart, however many bots there are.
+	local radius = math.max(Dh.Radius, 4 * count / (2 * math.pi))
+	local angle = index * 2 * math.pi / count
+	local look = root.CFrame.LookVector
+	local yaw = math.atan2(-look.X, -look.Z)
+	local ring = CFrame.new(root.Position) * CFrame.Angles(0, yaw, 0)
+	local position = (ring * CFrame.new(-radius * math.sin(angle), 0, -radius * math.cos(angle))).Position
+
+	if faceCenter then
+		return CFrame.lookAt(position, Vector3.new(root.Position.X, position.Y, root.Position.Z))
+	end
+
+	return CFrame.new(position) * CFrame.Angles(0, yaw, 0)
+end
+
+-- Follow mode (the ss command): the bots stand on the ring around the owner, or around the player named, and walk
+-- with them. Standing still they play the idle emote.
+DhFollow = { on = false, who = nil, idleSince = nil, lastPos = nil, lastAt = 0, moving = true }
+
+-- The idle emote is a catalog emote id. The Roblox client plays those with Humanoid:PlayEmoteAndGetAnimTrackById;
+-- that call worked for id 131108940793568 on all four test bots and returned the track of the emote's animation
+-- (rbxassetid://113330127557317, 2.97 s, looped). The track is kept so it can be stopped when the person moves.
+DhEmote = { track = nil, pending = false, failures = 0 }
+
+DhFollowEmoteOff = function()
+	local track = DhEmote.track
+
+	DhEmote.track = nil
+
+	if track then
+		pcall(function()
+			track:Stop(0.15)
+		end)
+	end
+end
+
+DhFollowEmoteOn = function(humanoid)
+	if DhEmote.track or DhEmote.pending or not Dh.FollowEmote or DhEmote.failures >= 3 then
+		return
+	end
+
+	DhEmote.pending = true
+
+	task.spawn(function()
+		local ok, played, track = pcall(function()
+			return humanoid:PlayEmoteAndGetAnimTrackById(tonumber(Dh.FollowEmote))
+		end)
+
+		DhEmote.pending = false
+
+		if ok and played and typeof(track) == "Instance" and track:IsA("AnimationTrack") then
+			-- Above the tool animation the game plays while a gun is equipped (the Stepped loop sets that one to Action3).
+			track.Priority = Enum.AnimationPriority.Action4
+			DhEmote.track = track
+		else
+			DhEmote.failures += 1
+
+			if DhEmote.failures == 3 then
+				BotReply("ss: the emote " .. tostring(Dh.FollowEmote) .. " does not play on " .. LocalPlayer.Name)
+			end
+		end
+	end)
+end
+
+DhFollowStop = function()
+	DhFollow.on = false
+	DhFollow.who = nil
+	DhFollow.idleSince = nil
+	DhFollow.lastPos = nil
+	DhFollowEmoteOff()
+end
+
+-- Finds a player by the start of their name or display name (an exact name wins). Never this bot.
+DhFindPlayer = function(text)
+	local wanted = string.lower(text)
+
+	if wanted == "" then
+		return nil
+	end
+
+	if wanted == "owner" or wanted == "me" then
+		return u66
+	end
+
+	local partial
+
+	for _, player in ipairs(Players:GetPlayers()) do
+		if player ~= LocalPlayer then
+			local name = string.lower(player.Name)
+			local display = string.lower(player.DisplayName)
+
+			if name == wanted or display == wanted then
+				return player
+			end
+
+			if not partial and (string.sub(name, 1, #wanted) == wanted or string.sub(display, 1, #wanted) == wanted) then
+				partial = player
+			end
+		end
+	end
+
+	return partial
+end
+
+-- Loop stomp (the ls command) and the sentry's work list.
+DhLS = false
+DhSentry = { on = false, stomp = false, active = false, polledAt = 0, queue = {}, last = {} }
+
+-- Some answers are the same on every bot. Only the first bot of the roster says them, so the bar shows one line.
+DhLeadReply = function(text)
+	if DhRoster[1] == LocalPlayer.Name then
+		BotReply(text)
+	end
+end
 
 -- Commands come from the owner's ; bar through DahoodBus, not TextChatService.
 BusMessage = {}
@@ -830,6 +1170,7 @@ end
 Create = function(i, l, O)
 	l = l or function()
 	end
+	DahoodBus.Note("basic", i)
 	table.insert(getgenv().ChatConnection, BusMessage:Connect(function(Y)
 		if u66 and Y.TextSource then
 			local y = Players:GetPlayerByUserId(Y.TextSource.UserId)
@@ -861,9 +1202,14 @@ Create = function(i, l, O)
 		end
 	end))
 end
+-- Target commands that manage lists instead of attacking. Their names are not targets and may be whitelisted players.
+DhListCommands = { whitelist = true, unwhitelist = true, auraw = true, unauraw = true, unaurar = true }
+-- Target commands that do something useful when no name is typed.
+DhEmptyListCommands = { auraw = true }
 CreateTargetAbility = function(i, R, g)
 	R = R or function()
 	end
+	DahoodBus.Note("target", i)
 	table.insert(getgenv().ChatConnection, BusMessage:Connect(function(_)
 		if u66 and _.TextSource then
 			local g = Players:GetPlayerByUserId(_.TextSource.UserId)
@@ -886,10 +1232,26 @@ CreateTargetAbility = function(i, R, g)
 			-- "K! name" and plain "k name" both work.
 			if l[1]:lower() == _:lower() or l[1]:lower() == i:lower() then
 				local _ = table.concat(l, " ", 2)
+
+				-- No name typed: nothing to aim at, so stay silent. This also keeps "s" (summon) from answering for the
+				-- stomp command when both use the letter S. A few commands take an empty list on purpose.
+				if not _:match("%S") then
+					if DhEmptyListCommands[i:lower()] then
+						local ok, err = pcall(R, {}, g)
+
+						if not ok then
+							warn(err)
+							BotReply("error in " .. i .. ": " .. tostring(err))
+						end
+					end
+
+					return
+				end
+
 				local W = _:split(",")
 				local _, l = {}, {}
 
-				u91 = (i:lower() == "whitelist" or i:lower() == "unwhitelist" or i:lower() == "auraw" or i:lower() == "unauraw")
+				u91 = DhListCommands[i:lower()] == true
 
 				for i = 1, #W do
 					local a = W[i]:gsub("^%s*(.-)%s*$", "%1")
@@ -908,7 +1270,12 @@ CreateTargetAbility = function(i, R, g)
 				end
 
 				if #_ > 0 then
-					u67 = _
+					-- The whitelist commands name players too, but they are not targets: they must not replace the
+					-- list the attack loops are working through.
+					if not u91 then
+						u67 = _
+					end
+
 					local ok, err = pcall(R, _, g)
 
 					if not ok then
@@ -932,9 +1299,18 @@ CreateTargetAbility = function(i, R, g)
 		end
 	end))
 end
-CreateThings = function(i, l, O)
+CreateThings = function(i, l, O, takesPlayer)
 	l = l or function()
 	end
+
+	if type(i) == "table" then
+		for _, name in ipairs(i) do
+			DahoodBus.Note("args", name, takesPlayer)
+		end
+	else
+		DahoodBus.Note("args", i, takesPlayer)
+	end
+
 	table.insert(getgenv().ChatConnection, BusMessage:Connect(function(W)
 		if u66 and W.TextSource then
 			local y = Players:GetPlayerByUserId(W.TextSource.UserId)
@@ -1039,6 +1415,13 @@ Stop = function()
 	if u81 then
 		u81 = false
 	end
+
+	if DhFollow.on then
+		DhFollowStop()
+	end
+
+	DhLS = false
+	table.clear(DhSentry.queue)
 
 	if u68 and u67 then
 		u68 = nil
@@ -1412,10 +1795,9 @@ Summon = function(i)
 	if i and i.Character and i.Character:FindFirstChild("HumanoidRootPart") and i.Character:FindFirstChild("Humanoid") and not u119 then
 		u119 = true
 
-		local y = i.Character.HumanoidRootPart.Position
-		local i = Vector3.new(math.random(-7.0, 7), 0, -7.0)
-		local a = y + i
-		local i = CFrame.lookAt(a, y)
+		local owner = i
+
+		pcall(DhRefreshBots)
 
 		repeat
 			RunService.Heartbeat:Wait()
@@ -1424,7 +1806,15 @@ Summon = function(i)
 				u99 = false
 			end
 
-			LocalPlayer.Character:FindFirstChild("HumanoidRootPart").CFrame = i
+			-- Own place on the ring around the person, found again on every pass (the person may move while the bot
+			-- is busy reloading or buying).
+			local slot = DhRingCFrame(owner, true)
+			local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+
+			if slot and root then
+				root.CFrame = slot
+			end
+
 			task.wait(0.1)
 		until not (u99 or u124 or u123)
 
@@ -1448,9 +1838,12 @@ for _, v in pairs(lib2) do
 	end
 end
 
+DhDisabledIdled = {}
+
 if getconnections then
 	for _, v in getconnections(LocalPlayer.Idled) do
 		v:Disable()
+		table.insert(DhDisabledIdled, v)
 	end
 else
 	LocalPlayer.Idled:Connect(function()
@@ -1467,6 +1860,10 @@ if HideScreen then
 end
 
 if Fpscap then
+	if getfpscap and type(getgenv().DahoodOriginals) == "table" and getgenv().DahoodOriginals.Fpscap == nil then
+		getgenv().DahoodOriginals.Fpscap = getfpscap()
+	end
+
 	setfpscap(Fpscap)
 end
 
@@ -1481,6 +1878,46 @@ Create(VoidingPrefix, function()
 		u99 = true
 	end
 end)
+
+-- ss: the bots spread on a ring around the owner, or around the player named, and walk with them.
+CreateThings(Dh.SpreadPrefix, function(p_args)
+	Stop()
+
+	local wanted = table.concat(p_args, " "):gsub("^%s*(.-)%s*$", "%1")
+	local person
+
+	if wanted ~= "" then
+		person = DhFindPlayer(wanted)
+
+		if not person then
+			BotReply(Dh.SpreadPrefix .. ": nobody called " .. wanted)
+
+			return
+		end
+
+		if DhIsBot(person) then
+			BotReply(Dh.SpreadPrefix .. ": " .. person.Name .. " is one of the bots")
+
+			return
+		end
+
+		if person == u66 then
+			person = nil
+		end
+	end
+
+	DhFollow.who = person
+	Summon(person or u66)
+
+	-- Summon returns once the bot is in place; from here the follow loop keeps it on the ring.
+	DhFollow.lastPos = nil
+	DhFollow.idleSince = nil
+	DhFollow.moving = true
+	DhFollow.on = true
+end, false, true)
+Create("Exit!", function()
+	DhExit()
+end, true)
 
 local u265 = false
 local n20 = 0
@@ -1604,10 +2041,26 @@ end, true)
 Create("DisableExclusive!", function()
 end, true)
 Create("Sentry!", function()
-	u80 = true
+	DhSentry.on = true
+	DhSentry.stomp = false
+	DhLeadReply("Sentry on: whoever hurts the owner, a bot or a whitelisted player is knocked out.")
+end, true)
+Create("Sentrys!", function()
+	DhSentry.on = true
+	DhSentry.stomp = true
+	DhLeadReply("Sentry on: whoever hurts the owner, a bot or a whitelisted player is knocked out and stomped.")
 end, true)
 Create("UnSentry!", function()
-	u80 = false
+	DhSentry.on = false
+	table.clear(DhSentry.queue)
+	table.clear(DhSentry.last)
+	DhSentry.active = false
+
+	if u68 and not (u76 or u75 or u74 or u77 or u78) then
+		u68 = nil
+	end
+
+	DhLeadReply("Sentry off.")
 end, true)
 Create("Aura!", function()
 	u79 = true
@@ -1855,6 +2308,17 @@ CreateTargetAbility("AuraW", function(p26)
 	local t18 = {}
 	local t19 = {}
 
+	-- No name typed: the aura whitelist takes everyone who is inside the aura right now.
+	if #p26 == 0 then
+		p26 = GetPlayersInRange()
+
+		if #p26 == 0 then
+			DhLeadReply("Nobody is inside the aura.")
+
+			return
+		end
+	end
+
 	for _, v in pairs(p26) do
 		if table.find(t3, v.UserId) then
 			table.insert(t19, v.Name)
@@ -1878,7 +2342,7 @@ CreateTargetAbility("AuraW", function(p26)
 		BotReply(table.concat(t20, " | "))
 	end
 end, true)
-CreateTargetAbility("UnAuraR", function(p27)
+DhUnAuraWhitelist = function(p27)
 	local t21 = {}
 	local t22 = {}
 
@@ -1906,7 +2370,9 @@ CreateTargetAbility("UnAuraR", function(p27)
 	if #t23 > 0 then
 		BotReply(table.concat(t23, " | "))
 	end
-end, true)
+end
+CreateTargetAbility("UnAuraR", DhUnAuraWhitelist, true)
+CreateTargetAbility("UnAuraW", DhUnAuraWhitelist, true)
 CreateTargetAbility("Whitelist", function(p28)
 	local t24 = {}
 	local t25 = {}
@@ -1981,6 +2447,11 @@ end)
 CreateTargetAbility("L", function()
 	Stop()
 	u78 = true
+end)
+CreateTargetAbility("LS", function()
+	Stop()
+	DhLS = true
+	u76 = true
 end)
 lib:AddConnection("Knock", RunService.Heartbeat:Connect(function()
 	if not u74 then
@@ -2264,6 +2735,12 @@ lib:AddConnection("Stomp", RunService.Heartbeat:Connect(function()
 									end
 								end
 							end
+						elseif DhLS then
+							-- ls: this target is dead. Wait in the void. When they are back and up, the bot shoots
+							-- them down again and stomps them again, for as long as ls is on.
+							if not u99 then
+								u99 = true
+							end
 						else
 							table.remove(u67, n3)
 
@@ -2293,6 +2770,11 @@ lib:AddConnection("Stomp", RunService.Heartbeat:Connect(function()
 				if not u99 then
 					u99 = true
 				end
+			end
+		else
+			-- ls: the target has no character right now (respawning or gone): wait in the void.
+			if DhLS and not u99 then
+				u99 = true
 			end
 		end
 	end
@@ -2569,16 +3051,24 @@ lib:AddConnection("Gun Loop", RunService.Heartbeat:Connect(function()
 								ShootGun(u68.Character)
 								Status("killing " .. u68.Name .. "...")
 							else
-								if n3 > #u67 then
-									n3 = 1
+								-- Knocked out or dead: go to the void, or to another target in the list that is still up.
+								-- This loop runs again when they get up and the bot comes back for the next round.
+								if #u67 > 1 then
+									for step = 1, #u67 - 1 do
+										local index = (n3 + step - 1) % #u67 + 1
+										local other = u67[index]
+
+										if other and lib:Is_KO(other) and not lib:Is_KO(other).Value and lib:Is_Dead(other) and not lib:Is_Dead(other).Value then
+											n3 = index
+											now3 = tick()
+
+											break
+										end
+									end
 								end
 
-								if #u67 == 0 then
-									Stop()
-
-									if not u99 then
-										u99 = true
-									end
+								if not u99 then
+									u99 = true
 								end
 							end
 						end
@@ -2593,6 +3083,78 @@ lib:AddConnection("Gun Loop", RunService.Heartbeat:Connect(function()
 					end
 				end
 			end
+		else
+			-- The target has no character right now (respawning or gone): wait in the void.
+			if not u99 then
+				u99 = true
+			end
+		end
+	end
+end))
+-- Follow (ss): keeps the bot on its place of the ring around the owner, or the player named. Close by it walks,
+-- far away it jumps. Standing still, it plays the idle emote.
+lib:AddConnection("Follow", RunService.Heartbeat:Connect(function()
+	local follow = DhFollow
+
+	-- The sentry's work, the aura's volley, buying and reloading take the bot away; this loop brings it back after.
+	if not follow.on or u123 or u124 or DhSentry.active or (u79 and u83) or not DhBotReady() then
+		return
+	end
+
+	local person = follow.who or u66
+	local personRoot = person and person.Character and person.Character:FindFirstChild("HumanoidRootPart")
+	local character = LocalPlayer.Character
+	local root = character:FindFirstChild("HumanoidRootPart")
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	local slot = DhRingCFrame(person, false)
+
+	if not (personRoot and root and humanoid and slot) then
+		return
+	end
+
+	-- Leaving the void, or anywhere a finished job left the bot, is this loop's business while it is on.
+	if u99 then
+		u99 = false
+	end
+
+	local offset = slot.Position - root.Position
+	local flat = Vector3.new(offset.X, 0, offset.Z).Magnitude
+	local now = os.clock()
+
+	if offset.Magnitude > 14 then
+		root.CFrame = slot
+	elseif flat > 1.2 then
+		humanoid:MoveTo(slot.Position)
+	else
+		humanoid:MoveTo(root.Position)
+	end
+
+	-- Is the person walking? Looked at over 0.3 seconds, flat on the ground.
+	if not follow.lastPos then
+		follow.lastPos = personRoot.Position
+		follow.lastAt = now
+	elseif now - follow.lastAt >= 0.3 then
+		local moved = personRoot.Position - follow.lastPos
+
+		follow.moving = Vector3.new(moved.X, 0, moved.Z).Magnitude / (now - follow.lastAt) > 0.8
+		follow.lastPos = personRoot.Position
+		follow.lastAt = now
+	end
+
+	if follow.moving or offset.Magnitude > 14 or flat > 1.5 then
+		follow.idleSince = nil
+		DhFollowEmoteOff()
+	else
+		follow.idleSince = follow.idleSince or now
+
+		-- Only when nothing else is playing: an animation picked with Floss! and the like, or Custom, stays.
+		if now - follow.idleSince >= 0.6 and not CustomAnimationPlay and u87 == nil then
+			-- An emote that does not loop ends by itself: it is played again while the person stands still.
+			if DhEmote.track and not DhEmote.track.IsPlaying then
+				DhEmote.track = nil
+			end
+
+			DhFollowEmoteOn(humanoid)
 		end
 	end
 end))
@@ -2626,92 +3188,253 @@ lib:AddConnection("Aura", RunService.Heartbeat:Connect(function()
 			end
 		end
 
-		if not u99 then
+		if not u99 and not DhFollow.on then
 			u99 = true
 		end
 
 		u83 = false
 	end)
 end))
-lib:AddConnection("Sentry", RunService.Heartbeat:Connect(function()
-	if not u80 then
-		return
+-- Sentry -----------------------------------------------------------------------------------------------------------
+-- Watches the owner, every bot and everyone on the whitelist. When one of them loses health or armor, the player in
+-- their LastDamager value is the offender and the bots knock that player out (sentry), or knock them out and stomp
+-- them (sentrys). Someone who kills a protected player is knocked out and stomped in both modes. Offenders wait in a
+-- queue in the order they showed up and the bot works through it, so a second offender is never dropped.
+
+-- What the sentry reads about a protected player: their character, health, armor, knocked out, dead and the last
+-- damager. nil when the character is not loaded.
+DhSentryRead = function(player)
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	local effects = character and character:FindFirstChild("BodyEffects")
+
+	if not humanoid or not effects then
+		return nil
 	end
 
-	if not (u76 or u75 or u74 or u77 or u78) then
-		local i = { u66, LocalPlayer }
+	local armor = effects:FindFirstChild("Armor")
+	local knockedOut = effects:FindFirstChild("K.O")
+	local dead = effects:FindFirstChild("SDeath")
+	local damager = effects:FindFirstChild("LastDamager")
 
-		for _, _ in pairs(Players:GetPlayers()) do
-			if table.find(Whitelist, _.UserId) then
-				table.insert(i, _)
-			else
-				if lib:Connected("Detected" .. _.Name) then
-					lib:Disconnect("Detected" .. _.Name)
+	return {
+		character = character,
+		health = humanoid.Health,
+		armor = armor and armor.Value or 0,
+		ko = knockedOut and knockedOut.Value or false,
+		dead = dead and dead.Value or false,
+		damager = damager and damager.Value or nil
+	}
+end
+
+-- "death" when a protected player has just died, "hit" when they lost health or armor or were just knocked out,
+-- nil otherwise. `previous` and `current` are DhSentryRead results; a different character (respawn) is no event.
+DhSentryClassify = function(previous, current)
+	if not previous or not current or previous.character ~= current.character then
+		return nil
+	end
+
+	if current.dead and not previous.dead then
+		return "death"
+	end
+
+	if current.health < previous.health - 0.01 or current.armor < previous.armor or (current.ko and not previous.ko) then
+		return "hit"
+	end
+
+	return nil
+end
+
+-- The player to blame for a hit on `victim`, or nil. LastDamager stays set after the damage is over, so a value that
+-- did not change since the last look only counts while that player is close or busy attacking: a fall or a reset
+-- must not send the bots after someone who hit the victim ten minutes ago.
+DhSentryOffender = function(victim, previous, current)
+	local damager = current.damager
+
+	if typeof(damager) ~= "Instance" then
+		return nil
+	end
+
+	local offender = damager:IsA("Player") and damager or Players:GetPlayerFromCharacter(damager)
+
+	if not offender or DhIsProtected(offender) or table.find(Whitelist, offender.UserId) then
+		return nil
+	end
+
+	if damager ~= previous.damager then
+		return offender
+	end
+
+	local character = offender.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	local victimRoot = current.character:FindFirstChild("HumanoidRootPart")
+
+	if root and victimRoot and (root.Position - victimRoot.Position).Magnitude <= 150 then
+		return offender
+	end
+
+	local effects = character and character:FindFirstChild("BodyEffects")
+
+	if effects then
+		local attacking = effects:FindFirstChild("Attacking")
+		local firing = effects:FindFirstChild("GunFiring")
+
+		if (attacking and attacking.Value) or (firing and firing.Value) then
+			return offender
+		end
+	end
+
+	return nil
+end
+
+-- Adds an offender to the end of the queue, or upgrades and renews the one already waiting.
+DhSentryAdd = function(offender, escalate)
+	for _, job in ipairs(DhSentry.queue) do
+		if job.player == offender then
+			job.escalate = job.escalate or escalate
+			job.deadline = os.clock() + 45
+
+			return false
+		end
+	end
+
+	table.insert(DhSentry.queue, { player = offender, escalate = escalate, deadline = os.clock() + 45 })
+
+	return true
+end
+
+-- One look at every protected player. New offenders go into the queue.
+DhSentryWatch = function()
+	local sentry = DhSentry
+	local seen = {}
+
+	for _, player in ipairs(Players:GetPlayers()) do
+		if DhIsProtected(player) or table.find(Whitelist, player.UserId) then
+			seen[player] = true
+
+			local current = DhSentryRead(player)
+			local previous = sentry.last[player]
+
+			sentry.last[player] = current
+
+			local kind = previous and current and DhSentryClassify(previous, current)
+
+			if kind then
+				local offender = DhSentryOffender(player, previous, current)
+
+				if offender and DhSentryAdd(offender, sentry.stomp or kind == "death") then
+					DhLeadReply("Sentry: " .. offender.Name .. " " .. (kind == "death" and "killed " or "hurt ") .. player.Name .. (#sentry.queue > 1 and " (queued)" or ""))
 				end
 			end
 		end
+	end
 
-		for _, _ in pairs(i) do
-			if _ and _.Character and not lib:Connected("Detected" .. _.Name) then
-				lib:AddConnection("Detected" .. _.Name, _.Character.DescendantAdded:Connect(function(i)
-					if not u80 then
-						return
-					end
-
-					if not (LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart") and LocalPlayer.Character:FindFirstChild("Humanoid") and LocalPlayer.Character:FindFirstChild("Head") and LocalPlayer.Character:FindFirstChild("LowerTorso") and LocalPlayer.Character:FindFirstChild("BodyEffects") and LocalPlayer.Character.BodyEffects:FindFirstChild("Armor") and LocalPlayer.Character:FindFirstChild("FULLY_LOADED_CHAR") and u66 and u66.Character and u66.Character:FindFirstChild("HumanoidRootPart") and u66.Character:FindFirstChild("Humanoid")) or (lib:Is_KO(LocalPlayer) and lib:Is_KO(LocalPlayer).Value) then
-						return
-					end
-
-					if tostring(i) == "BloodSplatter" then
-						task.wait(0.1)
-
-						local i = _.Character.BodyEffects:FindFirstChild("LastDamager") and _.Character.BodyEffects.LastDamager.Value
-
-						if i and i:IsDescendantOf(Workspace) then
-							local M = Players:GetPlayerFromCharacter(i)
-
-							if M then
-								u68 = M
-
-								if _ == LocalPlayer and (M and (M == u66 or table.find(Whitelist, M.UserId))) then
-									return
-								end
-
-								if (M and (M == LocalPlayer or M == u66)) or (M and table.find(Whitelist, M.UserId)) then
-									return
-								end
-
-								task.spawn(function()
-									local i = os.clock() + 15
-
-									if u99 then
-										u99 = false
-									end
-
-									repeat
-										RunService.Heartbeat:Wait()
-
-										if u68 and u68.Character and u68.Character:FindFirstChild("Head") and u68.Character:FindFirstChild("HumanoidRootPart") and u68.Character:FindFirstChild("Humanoid") and not u68.Character:FindFirstChild("GRABBING_CONSTRAINT") and u68.Character.BodyEffects and u68.Character.BodyEffects:FindFirstChild("K.O") and not u68.Character.BodyEffects["K.O"].Value and not u123 and not u124 and not u68.Character:FindFirstChildOfClass("ForceField") then
-											MoveTo(cFrame)
-											ShootGun(u68.Character)
-										end
-									until u68 and u68.Character and u68.Character.BodyEffects and u68.Character.BodyEffects:FindFirstChild("K.O") and u68.Character.BodyEffects["K.O"].Value or os.clock() > i
-
-									if u68 then
-										u68 = nil
-									end
-
-									if not u99 then
-										u99 = true
-									end
-								end)
-							end
-						end
-					end
-				end))
-			end
+	for player in pairs(sentry.last) do
+		if not seen[player] then
+			sentry.last[player] = nil
 		end
 	end
+end
+
+DhBotReady = function()
+	local character = LocalPlayer.Character
+
+	return character ~= nil
+		and character:FindFirstChild("HumanoidRootPart") ~= nil
+		and character:FindFirstChild("Humanoid") ~= nil
+		and character:FindFirstChild("Head") ~= nil
+		and character:FindFirstChild("LowerTorso") ~= nil
+		and character:FindFirstChild("BodyEffects") ~= nil
+		and character.BodyEffects:FindFirstChild("Armor") ~= nil
+		and character:FindFirstChild("FULLY_LOADED_CHAR") ~= nil
+		and not (lib:Is_KO(LocalPlayer) and lib:Is_KO(LocalPlayer).Value)
+end
+
+-- Works on the first offender in the queue: shoot until knocked out, then stomp when the job asks for it.
+DhSentryAct = function()
+	local sentry = DhSentry
+	local job = sentry.queue[1]
+
+	if not job then
+		if sentry.active then
+			sentry.active = false
+
+			if not (u76 or u75 or u74 or u77 or u78) then
+				u68 = nil
+			end
+
+			-- Done: back into the void, unless the bot is following someone (that loop brings it back to the ring).
+			if not DhFollow.on and not u99 then
+				u99 = true
+			end
+		end
+
+		return
+	end
+
+	-- Another command has the bot, or it is buying or reloading: the queue waits.
+	if u76 or u75 or u74 or u77 or u78 or u123 or u124 or not DhBotReady() then
+		return
+	end
+
+	local offender = job.player
+	local character = offender.Parent == Players and offender.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	local torso = character and character:FindFirstChild("UpperTorso")
+
+	if os.clock() > job.deadline or not (root and torso and character:FindFirstChild("Head") and character:FindFirstChild("Humanoid")) then
+		table.remove(sentry.queue, 1)
+
+		return
+	end
+
+	sentry.active = true
+	u68 = offender
+
+	local knockedOut = lib:Is_KO(offender) and lib:Is_KO(offender).Value
+	local dead = lib:Is_Dead(offender) and lib:Is_Dead(offender).Value
+
+	if dead then
+		table.remove(sentry.queue, 1)
+	elseif character:FindFirstChildOfClass("ForceField") or character:FindFirstChild("GRABBING_CONSTRAINT") then
+		-- Cannot be hurt yet (spawn protection) or someone is carrying them: wait out of reach.
+		if not u99 then
+			u99 = true
+		end
+	elseif not knockedOut then
+		if u99 then
+			u99 = false
+		end
+
+		MoveTo(cFrame)
+		ShootGun(character)
+		Status("sentry: knocking out " .. offender.Name)
+	elseif job.escalate then
+		if u99 then
+			u99 = false
+		end
+
+		MoveTo(CFrame.new(torso.Position) * CFrame.new(math.random(-RandomStompOffset, RandomStompOffset), StompHeight, math.random(-RandomStompOffset, RandomStompOffset)))
+		MainEvent:FireServer("Stomp")
+		Status("sentry: stomping " .. offender.Name)
+	else
+		table.remove(sentry.queue, 1)
+	end
+end
+
+lib:AddConnection("Sentry", RunService.Heartbeat:Connect(function()
+	local sentry = DhSentry
+
+	if not sentry.on then
+		return
+	end
+
+	if os.clock() - (sentry.polledAt or 0) >= 0.1 then
+		sentry.polledAt = os.clock()
+		pcall(DhSentryWatch)
+	end
+
+	DhSentryAct()
 end))
 lib:AddConnection("Real Time", RunService.Heartbeat:Connect(function()
 	if not (LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart") and LocalPlayer.Character:FindFirstChild("Humanoid") and LocalPlayer.Character:FindFirstChild("Head") and LocalPlayer.Character:FindFirstChild("LowerTorso") and LocalPlayer.Character:FindFirstChild("BodyEffects") and LocalPlayer.Character.BodyEffects:FindFirstChild("Armor") and LocalPlayer.Character:FindFirstChild("FULLY_LOADED_CHAR")) or (lib:Is_KO(LocalPlayer) and lib:Is_KO(LocalPlayer).Value) then
@@ -3200,7 +3923,7 @@ lib:AddConnection("Stepped", RunService.Heartbeat:Connect(function()
 		end
 	end
 
-	if AntiStomp and (lib:Is_KO(LocalPlayer).Value or LocalPlayer.Character:FindFirstChild("GRABBING_CONSTRAINT")) then
+	if (AntiStomp or DhSentry.on) and (lib:Is_KO(LocalPlayer).Value or LocalPlayer.Character:FindFirstChild("GRABBING_CONSTRAINT")) then
 		Reset()
 		Status("died (waiting...)")
 	end
@@ -3317,7 +4040,7 @@ if not getgenv().MethodHooked then
 	local __namecall = v392.__namecall
 
 	v392.__namecall = function(i, ...)
-		if i == TextChatService.TextChannels.RBXGeneral and getnamecallmethod() == "SendAsync" then
+		if Dh.Active and i == TextChatService.TextChannels.RBXGeneral and getnamecallmethod() == "SendAsync" then
 			if BlockChat then
 				return nil
 			end
@@ -3332,7 +4055,7 @@ if not getgenv().MethodHooked then
 	v394 = hookmetamethod(game, "__newindex", function(i, W, M)
 		local l = getcallingscript()
 
-		if not checkcaller() then
+		if Dh.Active and not checkcaller() then
 			if l and (l.Name == "Framework" or l.Name == "F") then
 				if i == CurrentCamera and W == "CFrame" then
 					local l = M
@@ -3350,7 +4073,7 @@ if not getgenv().MethodHooked then
 		local v398
 
 		v398 = hookmetamethod(game, "__index", function(i, l)
-			if not checkcaller() and l == "CFrame" and LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart") and LocalPlayer.Character:FindFirstChild("Humanoid") and LocalPlayer.Character.Humanoid.Health > 0 then
+			if Dh.Active and not checkcaller() and l == "CFrame" and LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart") and LocalPlayer.Character:FindFirstChild("Humanoid") and LocalPlayer.Character.Humanoid.Health > 0 then
 				task.spawn(function()
 					RunService.RenderStepped:Wait()
 					t2[2] = false
@@ -3369,7 +4092,7 @@ end
 UpdateGunsHolder()
 FetchBannedAccounts()
 task.spawn(function()
-	while true do
+	while DahoodBus.Alive() do
 		if tick() - n8 >= 25 then
 			FetchBannedAccounts()
 		end
@@ -3418,6 +4141,20 @@ end))
 -- The startup webhook post and the remote kill-switch poll were removed here (see CHANGES.md).
 task.spawn(function()
 	TextChatService.ChatWindowConfiguration.Enabled = true
+
+	local originals = getgenv().DahoodOriginals
+
+	if type(originals) == "table" and originals.ClientAnimations == nil then
+		originals.ClientAnimations = {}
+
+		for _, animationName in ipairs({ "SmallGunAim", "SmallGunShot", "SmallGunAimShot", "Block" }) do
+			originals.ClientAnimations[animationName] = ReplicatedStorage.ClientAnimations[animationName].AnimationId
+		end
+
+		originals.MasterVolume = UserSettings():GetService("UserGameSettings").MasterVolume
+		originals.QualityLevel = settings().Rendering.QualityLevel
+	end
+
 	ReplicatedStorage.ClientAnimations.SmallGunAim.AnimationId = "rbxassetid://0"
 	ReplicatedStorage.ClientAnimations.SmallGunShot.AnimationId = "rbxassetid://0"
 	ReplicatedStorage.ClientAnimations.SmallGunAimShot.AnimationId = "rbxassetid://0"
@@ -3426,7 +4163,142 @@ task.spawn(function()
 	settings().Rendering.QualityLevel = 1
 
 	for _, v in pairs(lib3) do
+		if not Dh.Active then
+			break
+		end
+
 		MainEvent:FireServer("EnterPromoCode", v)
 		task.wait(5)
 	end
 end)
+
+-- Exit ---------------------------------------------------------------------------------------------------------------
+-- The exit command: the bot stops what it is doing and leaves the script. What the script changed on this client is put
+-- back from the record in getgenv().DahoodOriginals (made by the first run in this Roblox session). The one thing
+-- that cannot be undone is a feature the game itself keeps, so a rejoin is still the way to a completely fresh client.
+DhExit = function()
+	if Dh.Exiting then
+		return
+	end
+
+	Dh.Exiting = true
+	BotReply("exit: " .. LocalPlayer.Name .. " leaves the script")
+
+	task.spawn(function()
+		-- The bar reads bot replies from the status file every 0.4 seconds.
+		task.wait(0.8)
+
+		local wasInVoid = u99
+
+		pcall(Stop)
+
+		DhSentry.on = false
+		DhSentry.active = false
+		table.clear(DhSentry.queue)
+		table.clear(DhSentry.last)
+
+		pcall(DhFollowEmoteOff)
+		pcall(StopAllAnims)
+		pcall(function()
+			local humanoid = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+
+			if humanoid then
+				humanoid:UnequipTools()
+			end
+		end)
+
+		-- A bot that was hiding in the void would stay there: it respawns instead.
+		if wasInVoid then
+			pcall(Reset)
+		end
+
+		-- From here the hooks installed in the game pass everything through, and no loop starts new work.
+		Dh.Active = false
+
+		for _, connection in pairs(getgenv().ChatConnection or {}) do
+			pcall(function()
+				if connection.Disconnect then
+					connection:Disconnect()
+				end
+			end)
+		end
+
+		pcall(function()
+			table.clear(getgenv().ChatConnection)
+		end)
+		pcall(function()
+			lib:Unload()
+		end)
+
+		local originals = getgenv().DahoodOriginals
+
+		if type(originals) == "table" then
+			pcall(function()
+				local height = originals.FallenPartsDestroyHeight
+
+				-- Recorded after an older copy of this script had already run: NaN. The game's own value is -500.
+				if type(height) ~= "number" or height ~= height then
+					height = -500
+				end
+
+				Workspace.FallenPartsDestroyHeight = height
+			end)
+			pcall(function()
+				if originals.Fpscap and setfpscap then
+					setfpscap(originals.Fpscap)
+				end
+			end)
+			pcall(function()
+				for flag, value in pairs(originals.FFlags or {}) do
+					setfflag(flag, value)
+				end
+			end)
+			pcall(function()
+				local settingsService = UserSettings():GetService("UserGameSettings")
+
+				if originals.MasterVolume then
+					settingsService.MasterVolume = originals.MasterVolume
+				end
+
+				if originals.QualityLevel then
+					settings().Rendering.QualityLevel = originals.QualityLevel
+				end
+			end)
+			pcall(function()
+				for animationName, animationId in pairs(originals.ClientAnimations or {}) do
+					ReplicatedStorage.ClientAnimations[animationName].AnimationId = animationId
+				end
+			end)
+
+			getgenv().DahoodOriginals = nil
+		end
+
+		for _, idled in ipairs(DhDisabledIdled) do
+			pcall(function()
+				idled:Enable()
+			end)
+		end
+
+		pcall(function()
+			RunService:Set3dRenderingEnabled(true)
+		end)
+		pcall(function()
+			ScreenGui:Destroy()
+		end)
+		pcall(function()
+			local humanoid = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+
+			CurrentCamera.CameraType = Enum.CameraType.Custom
+
+			if humanoid then
+				CurrentCamera.CameraSubject = humanoid
+			end
+		end)
+
+		-- Ends the command poll and removes the status file, so the bar stops counting this bot.
+		DahoodBus.Quit()
+	end)
+end
+
+-- Everything is registered now: the bar reads this list for autofill and the help command.
+DahoodBus.PublishCatalog()
