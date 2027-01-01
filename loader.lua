@@ -333,14 +333,32 @@ local function fetchAndRun(kind: string, label: string): boolean
     return true
 end
 
+-- A bot counts as running when it has left its token in getgenv() and is still rewriting its status
+-- file (about once a second). The token alone proves nothing: getgenv() can outlive a rejoin, and
+-- then the token is left over from a bot that is gone.
+local BOT_ALIVE = 10
+
+local function botIsRunning(kind: string): boolean
+    local tokenKey = "__DahoodBusToken_" .. kind
+    if not genv[tokenKey] then
+        return false
+    end
+    local status = readJson(BUS_DIR .. "/bot_" .. string.lower(LocalPlayer.Name) .. "_" .. kind .. ".json")
+    if status and status.v == 1 and type(status.t) == "number" and math.abs(os.time() - status.t) <= BOT_ALIVE then
+        return true
+    end
+    genv[tokenKey] = nil
+    return false
+end
+
 -- Alt side: hand the bot what it reads from its loader, then run it.
 local function runBot(kind: string, ownerName: string)
     local other = if kind == "sniper" then "stand" else "sniper"
-    if genv["__DahoodBusToken_" .. other] then
+    if botIsRunning(other) then
         notify("The " .. other .. " is already running on this account. Rejoin to load the " .. kind .. ".", true)
         return
     end
-    if genv["__DahoodBusToken_" .. kind] then
+    if botIsRunning(kind) then
         notify("The " .. kind .. " is already running on this account. Rejoin to load it again.", true)
         return
     end
