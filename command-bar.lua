@@ -330,6 +330,11 @@ local function pollReplies()
             seenReply[key] = baselined and 0 or count
         end
 
+        -- A bot that was restarted counts its replies from 1 again.
+        if count < seenReply[key] then
+            seenReply[key] = 0
+        end
+
         if count > seenReply[key] and type(bot.msgs) == "table" then
             for _, message in bot.msgs do
                 local number = tonumber(message.n) or 0

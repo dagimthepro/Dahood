@@ -842,10 +842,11 @@ Create = function(i, l, O)
 			end
 
 			if Y.Text:lower() == i:lower() then
-				local i = pcall(l, y)
+				local ok, err = pcall(l, y)
 
-				if not i then
-					warn(_)
+				if not ok then
+					warn(err)
+					BotReply("error in " .. i .. ": " .. tostring(err))
 				end
 			end
 		end
@@ -898,7 +899,12 @@ CreateTargetAbility = function(i, R, g)
 
 				if #_ > 0 then
 					u67 = _
-					pcall(R, _, g)
+					local ok, err = pcall(R, _, g)
+
+					if not ok then
+						warn(err)
+						BotReply("error in " .. i .. ": " .. tostring(err))
+					end
 				end
 
 				if #l > 0 then
@@ -966,7 +972,12 @@ CreateThings = function(i, l, O)
 					end
 				end
 
-				pcall(l, i, y)
+				local ok, err = pcall(l, i, y)
+
+				if not ok then
+					warn(err)
+					BotReply("error in " .. Y .. ": " .. tostring(err))
+				end
 			end
 		end
 	end))
