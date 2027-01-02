@@ -14,6 +14,8 @@ The bar loads from `.../main/command-bar.lua`. Set `getgenv().DahoodBarUrl` befo
 
 Rolling back: the last build I ran end to end in game, with the telemetry, kill switch and gates still in it, is pinned at commit `929eea805e087ae6b877e7e7162ac1af41210e3e`. Use `https://raw.githubusercontent.com/dagimthepro/Dahood/929eea805e087ae6b877e7e7162ac1af41210e3e/stand-bot.lua` (or `sniper-bot.lua`) in your loader to get it back.
 
+The build before round 3 (the loader, the `;` bar, the optional `!`, none of the round 3 commands) is pinned at commit `8848f0b`.
+
 The main and the bots must run on the same PC, because they talk through the executor workspace folder `dahood_bus/`. (Measured with two clients on one Potassium install: one wrote a file and the other read it.)
 
 ## The loader (`loader.lua`): one file for every client
@@ -30,8 +32,8 @@ Run it on every client, the main and the alts, all on the same PC. Each one show
 
 How it works:
 - Two files in `dahood_bus/`: `loader_owner.json` (the main's claim while it is choosing, rewritten about once a second, ignored when older than 4 s) and `loader_launch.json` (`{"v":1,"id","ts","owner","kind"}`, deleted by the main 65 s after it was written). An alt accepts a launch once per id, only if it is less than 60 s old, `kind` is exactly `sniper` or `stand`, `owner` is a plain Roblox name that is not its own, and that player is in its server. Script addresses never come from these files.
-- The alt sets what the bot reads, `getgenv()._` (the gate text), `Owner`, `Whitelist`, and `Configuration` (sniper, 41 keys) or `_C` (stand, 36 keys), then loads `.../main/sniper-bot.lua` or `.../stand-bot.lua`.
-- **The settings are mine, not yours.** None of the uploads contained values for them. The loader uses values that are valid for how each bot reads them (checked in the bot code) and that are not tuned: for example sniper `Guns = {"Rifle"}`, `Void = "Unhittable"`, `Strafe = "Normal"`, `CrewID = false`; stand `StandMode = "TheWorld"`, `GunMode = "LMG"`, `AttackMode = "Sky"`. `Whitelist` is empty, so a sniper can pick another of your alts as a target until you add their user ids. Change them in `loader.lua`, or for one session set `getgenv().DahoodConfig = { Sniper = {...}, Stand = {...}, Whitelist = {...} }` on each alt before running the loader. Keys you give replace the defaults, the rest stay. Settings are not sent from the main to the alts; each alt uses its own.
+- The alt sets what the bot reads, `getgenv()._` (the gate text), `Owner`, `Whitelist`, and `Configuration` (sniper, 50 keys) or `_C` (stand, 36 keys), then loads `.../main/sniper-bot.lua` or `.../stand-bot.lua`.
+- **The settings are the ones you sent.** The first version of the loader used values of mine (valid for how each bot reads them, not tuned). Round 3 replaced them with your file: every value of yours is in `loader.lua` now (see Round 3 below). `Whitelist` is still empty, so a sniper can pick another of your alts that has not started the script as a target until you add its user id. Change them in `loader.lua`, or for one session set `getgenv().DahoodConfig = { Sniper = {...}, Stand = {...}, Whitelist = {...} }` on each alt before running the loader. Keys you give replace the defaults, the rest stay. Settings are not sent from the main to the alts; each alt uses its own.
 - A bot is loaded once per session. The loader refuses to load a second one, or the other kind, while the first one's status file is fresh (less than 10 s old). Rejoin to switch. A token left in `getgenv()` by a bot that is gone does not count.
 - `getgenv().DahoodSniperUrl`, `DahoodStandUrl` and `DahoodBarUrl`, set on that client, replace the addresses.
 
@@ -42,6 +44,36 @@ How it works:
 - Each bot writes `dahood_bus/bot_<name>_<kind>.json` about once a second (`kind` is `sniper` or `stand`). The bar counts a bot as online when that file is less than 6 s old and the owner matches, and shows the bot's replies.
 - Commands are typed exactly as they were in chat (`Whitelist! name`, `.laststomp`, `/e msg` for the stand's owner commands). Nothing goes through Roblox chat.
 - The trailing `!` is optional, in both bots and in any case: `summon` works like `Summon!`, `glist` like `GList!`, `agun rifle` like `AGun! rifle`, and `k name` like `K! name` (every target command works that way: `b name`, `s name`, `whitelist name`). This applies to every command whose registered name ends in `!`, including `Leave!`, `Rj!` and `Stop!`, so `leave` now closes the bot's game. Names without a `!` (`ac`, `pose1`, `.laststomp`) are typed as before, and a leading `.` is still part of the name. A command that takes no argument still takes none: `summon x` does nothing, just as `Summon! x` did. The old spellings all still work. If you changed `SummonPrefix` or `CustomSummon` to a text that does not end in `!`, that text is matched exactly as before.
+
+## Round 3: the sniper's new commands, the bar's autofill and help, `exit`
+
+The full command lists are in `COMMANDS.md`. What changed:
+
+**Sniper**
+- `s` summons and the bots stay where they stand. `ss` is the spread summon: rows behind you (`FormationColumns` side by side, `FormationSpacing` apart, the first row `FormationRadius` behind you, nobody in front), then the bots glide along with you and play the emote all the time. `ss <player>` follows that player. No walk animation. While bots follow, they read your position from `dahood_bus/owner_pose.txt`, which the bar writes about 30 times a second (`FollowPose`), because Roblox shows your character to the bots about 0.36 s late (measured in game, note in `sniper-bot.lua`). The bar and the bots must run on the same PC for this.
+- `v` sends the bots into the void (`VoidingPrefix = "V"`). `Void!` is the void screen and stays as it was.
+- `emote <name | id | anim <id> | default | off>` picks the emote the bots stay on. The named ones are the default emote (`FollowEmote`, its name is fetched from the Roblox catalog: `xaviersobased` for 131108940793568), floss, inv, haunt, float, coin, zen, lay, beat, griddy, and custom when `CustomAnimation` is set. `<id>` is the id of any catalog emote, `anim <id>` a plain animation id. The bots publish the names to the bar, which shows them in blue.
+- `l` hides the bots in the void while the target is down and brings them back when the target gets up. `ls` is new: knock, stomp, repeat.
+- `auraw` with no name whitelists everyone inside the aura, with names it whitelists those players. The list commands (`whitelist`, `unwhitelist`, `auraw`, `unauraw`, `unaurar`) no longer replace the attack list.
+- The owner and every bot that is online are put on the whitelist and the aura whitelist by user id, once a second. The aura and the target commands skip them.
+- `sentry` and `sentrys`, with a queue for several offenders (details in `COMMANDS.md`). While the sentry is on, a bot that is knocked out or grabbed resets its character.
+- `exit` makes the bot leave the script. It stops what it is doing, puts back what the script changed on the client (the four animation ids, master volume, graphics quality, the fps cap, the fast flags it set, the fallen-parts height), unequips the gun, switches 3D rendering back on, removes its status file, and respawns the bot if it was hiding in the void. The game hooks the script installed stay in the game but pass everything through.
+- The bot publishes its command list to `dahood_bus/cmds_sniper.json` for the bar.
+- Fixed while testing: the first version of the sentry found the attacker and then did nothing. It checked `offender.Parent == Players`, and `Players` in the bot is a `cloneref`, so the check is never true and every job was thrown away on its first frame. It now checks that the offender still has a parent.
+- The bots' Block remote calls are limited to one pair per `BlockInterval` (0.05 s). The original loop fired it twice on every frame; with five clients in the server that flooded the server's queue for the busiest bots (a "Data Ping" of 130 s was measured). `BlockInterval = 0` brings the old behaviour back.
+
+**Stand**
+- `exit` makes the stand leave the script: threads that wait are parked at their next wait, settings it changed are put back, and a stand that had vanished is respawned.
+- The bot publishes its command list to `dahood_bus/cmds_stand.json`. The bar's help uses the names the stand really registers.
+
+**Bar**
+- Autofill under the bar: commands, then (after a command that takes players) the players of the server with their avatar, best match first, then (after `emote`) the emotes with blue names. `Tab` completes the top entry, `Up` and `Down` pick another one, a click takes it, `Enter` sends what is typed.
+- `help`, `help <command>`, `help sniper`, `help stand`. It is answered by the bar and never sent to the bots.
+- The look is modelled on the dark, flat style of the `novoline.lua` you sent (mint accent, blue emote names). The bar's code is my own: no line of 40 or more characters of `novoline.lua` appears in `command-bar.lua` (checked).
+- The bar lists the bots it sees online and shows their replies, as before. A command reaches every online bot, sniper and stand alike.
+
+**Loader**
+- `loader.lua` carries the settings you sent: every value of yours is kept (compared line by line with your file). The one value I changed is `VoidingPrefix`, from `"Voiding!"` to `"V"`, because with `"Voiding!"` the bar's `v` does not reach the void command. The new keys are `SpreadPrefix`, `FormationRadius`, `FormationSpacing`, `FormationColumns`, `FollowSmoothing`, `FollowPose`, `FollowLead`, `FollowEmote`, `BlockInterval`. Everything else in the two settings tables is as in your file.
 
 ## sniper-bot.lua (from `stando_sniper_bot.lua`)
 
@@ -132,3 +164,37 @@ Tested on two live Da Hood clients on one PC, a main and one bot account. Most r
 - Stand: start-up and re-execution with `GunPrediction` off (both copies of the script body) and on (first copy only, the script never uses the second one there); owner branch on the main; commands from the real bar (`.laststomp`, `Whitelist!` / `Unwhitelist!` with valid, invalid and empty targets, `say`, `/e msg`, a position word, `drop`, `tp` with a bad target, a throwing command); exactly one reply per command after re-execution; wrong owner / stale / replayed commands ignored; stand discovery (with a status file I wrote to stand in for a second stand); the stand following its owner (measured 3.8 studs away).
 
 Not tested: the sniper's attack logic (target acquisition, shooting, stomping, void modes) and the stand's combat features (attack modes, gun modes, summon poses, fly, auras) against real players. Only the start-up, buying and command paths were exercised. The loader was tried with one bot account only, never with several alts at once (the simulation covers that), and never with a physical mouse click from me.
+
+## Round 3: what was tested in game, and what was not
+
+Where: live Da Hood clients on one PC, a few accounts of the owner (an owner, a sniper bot, one or two accounts as target and attacker), in a public server with other players in it. For the combat runs I built a platform that exists only on those clients, 3,000 studs above the map, and moved my own accounts onto it. I used only name-targeted commands on my own accounts, and never `aura`. The platform has one side effect: the server does not know it, so a knocked-out body falls to the ground, and the bots follow it down. That made `ls` and `sentrys` slower than they are in the open. The accounts were still visible to everybody in the server while they stood up there.
+
+How the runs ended: during the last runs two of the test accounts were removed from the game (one permanently banned, one kicked by a staff member who was in the server), and after that all the test clients had disconnected. Nothing was tested after that point.
+
+Tested in game (`whitelist`, `k`, `l`, `ls` and `exit` on build `80b026c`, the sentry on `1769d57`):
+- `whitelist` and `unwhitelist` answer with the lines "+ Added to whitelist: ..." and "- Removed to whitelist: ...". `k` on a whitelisted player answers "Can't attack whitelist member(s)."
+- `l`: four cycles (knock out, void, back when the target got up). `ls`: two cycles of knock out and stomp.
+- Sentry, after the fix, fist hits only. `sentry`: a hit on the owner took the owner from 250 to 110 hp, the attacker (250 hp) was knocked out about a second after the hit, the owner stayed up, the bot went back to the void afterwards. `sentrys`, twice: the attacker was knocked out about two seconds after the hits and stomped dead about seven seconds after that (most of that time was the bot following the falling body, see the note above), the bot went back to the void afterwards. Two attackers who hit the owner about three seconds apart were both named ("Sentry: <name> hurt <owner>") and knocked out one after the other, the first one first.
+- Sniper `exit`, on `80b026c`: checked once in game and it passed (the bot left the script and put back what it had changed). I no longer have the raw numbers of that run, so treat it as a single check and run `exit` once on the final build to confirm.
+- Earlier in this round, before the sentry fix: plain `auraw`, `auraw <name>` and `clearauraw`; the stand's `s`, `v` and `exit`; `exit` of several sniper bots and a stand together; the bar's catalog, autofill list and help panel. These were not re-run on the last build.
+
+Tested without the game:
+- Sentry logic (`DhSentryRead` to `DhSentryAct`, cut out of the bot, with a model of the bot's `cloneref` `Players`): 32 checks, including two offenders queued in order, a bot or whitelisted player hitting the owner being no offender, a stale damager far away not being blamed, a job expiring after 45 s, an offender with a force field not being shot, an offender who left being dropped. Run on the build before the fix (`80b026c`) the same checks give 13 passed and 19 failed.
+- The command matcher over both bots' real registrations (`bang_check`), the emote keeper, the exit parking of the stand's threads, the formation slots. All four Lua files compile.
+
+Not tested in game:
+- Two attackers inside the same second, so that the second one waits in the queue while the bot is busy with the first. Only the 32 checks cover that. A second in-game run was started, but the bot's client had lost its connection before it began, so it says nothing about the code.
+- The aura and the rule that it never hits the owner or the bots: the aura was not run in game in this round.
+- The sentry with a gun, a rocket, a bat or a stop sign as the damage source: only fists were tried. The sentry reads the game's `BodyEffects.LastDamager`; whether the game sets it for every weapon is not known.
+- A bot resetting when it is knocked out or grabbed with the sentry on.
+- `ss`, the formation and the emote on the final build. I measured them in game on earlier builds (the 0.36 s delay of the owner's position and the emote's animation track, both noted in the code comments), but the final build only has the checks without the game (`slots_check`, `emote_check`, `park_check`).
+- The pose file with two bars loaded, the real keyboard paths of the bar (the commands were sent through the bar's own function), the look of the bar on other screen sizes.
+- The stand beyond `s`, `v` and `exit`.
+
+Things you may trip over:
+- A command typed in the bar goes to every online bot, so `exit` ends the sniper and the stand together. A filter by kind is possible; I did not build it.
+- Two bars loaded on one PC both write `owner_pose.txt`. It only matters for `ss`.
+- The stand's `exit` parks every thread at its next `task.wait`, `wait`, `spawn`, `defer` or `delay` and disconnects the connections the script keeps in `GlobalConnection`. A loop or callback that neither waits through those calls nor sits in that list is not stopped by it. I did not audit the whole script for one.
+- The sentry can name the wrong player. It trusts the game's `LastDamager`, and a name that did not change is still counted when that player is within 150 studs. It happened once in my runs: after the knock-out on the platform, when the body landed, it queued a player who had taken no part in the run. The rule is not changed.
+- An alt that is in the server but has not started the script yet is not on the whitelists, so the running bots can target it until it starts. Put its user id in `Whitelist` in the loader to cover it.
+- Left as they were: the remote `Handler`'s `Unload` does not work, `VoidView` is not read, `ForceExclusive!` and `DisableExclusive!` do nothing.
