@@ -350,6 +350,24 @@ Dh.FireAllowed = function(tool, now)
 	return allowed
 end
 
+-- FireAllowed inside a pcall. If the pacing itself ever fails on a tool, the bot fires that tool as before (and the black
+-- box says so) instead of going silent.
+Dh.SafeFire = function(tool)
+	local ok, allowed = pcall(Dh.FireAllowed, tool)
+
+	if ok then
+		return allowed
+	end
+
+	Dh.Count("governorError")
+
+	if Dh.Gate("governorError", 30) then
+		Dh.Event("error", "FireAllowed: " .. tostring(allowed))
+	end
+
+	return true
+end
+
 -- The stomp remote at the game's pace instead of once per frame (0 = every call, like the original).
 Dh.Stomp = function()
 	if Dh.FireGovernor and not Dh.Gate("stomp", Dh.StompInterval) then
@@ -543,6 +561,12 @@ end
 
 Dh.Sample = function()
 	local now = os.clock()
+
+	-- A second sample right after another would count no frames: skip it.
+	if Dh.SampleAt and now - Dh.SampleAt < 0.2 then
+		return
+	end
+
 	local elapsed = now - (Dh.SampleAt or now)
 	local frames = Dh.Frames
 	local sample = { t = os.time(), c = Dh.Counts }
@@ -767,6 +791,38 @@ Dh.LastKickFile = function()
 	return nil
 end
 
+-- Reads Roblox's prompt text and handles a new one. Called when Roblox raises the prompt and, as a fallback, by the sampler
+-- every second, so a disconnect is recorded even if the event never reaches the bot. The same text is handled once.
+Dh.OnPrompt = function()
+	local message, code = Dh.DisconnectInfo()
+
+	if not message or message == "" then
+		Dh.LastPrompt = nil
+
+		return
+	end
+
+	local text = (code or "?") .. " | " .. message
+
+	if text == Dh.LastPrompt then
+		return
+	end
+
+	Dh.LastPrompt = text
+
+	-- A failed teleport shows a message too, and the bot has to keep running after it: only a disconnect ends the session.
+	if not Dh.IsDisconnect(message, code) then
+		Dh.Event("prompt", text)
+
+		return
+	end
+
+	pcall(Dh.Sample)
+	Dh.Event("disconnect", text)
+	Dh.BlackboxWrite("disconnect", text, true)
+	pcall(DahoodBus.Quit)
+end
+
 Dh.StartBlackbox = function()
 	if not Dh.Blackbox then
 		return
@@ -778,27 +834,11 @@ Dh.StartBlackbox = function()
 	lib:AddConnection("Dahood Frames", RunService.Heartbeat:Connect(function()
 		Dh.Frames += 1
 	end))
-	lib:AddConnection("Dahood Disconnect", game:GetService("GuiService").ErrorMessageChanged:Connect(function()
-		local message, code = Dh.DisconnectInfo()
-
-		if not message or message == "" then
-			return
-		end
-
-		local text = (code or "?") .. " | " .. message
-
-		-- A failed teleport shows a message too, and the bot has to keep running after it: only a disconnect ends the session.
-		if not Dh.IsDisconnect(message, code) then
-			Dh.Event("prompt", text)
-
-			return
-		end
-
-		pcall(Dh.Sample)
-		Dh.Event("disconnect", text)
-		Dh.BlackboxWrite("disconnect", text, true)
-		pcall(DahoodBus.Quit)
-	end))
+	pcall(function()
+		lib:AddConnection("Dahood Disconnect", game:GetService("GuiService").ErrorMessageChanged:Connect(function()
+			Dh.OnPrompt()
+		end))
+	end)
 
 	-- What the owner typed, as the bar sent it, so a kick can be matched to the command before it.
 	if getgenv().ChatConnection then
@@ -813,6 +853,7 @@ Dh.StartBlackbox = function()
 		while DahoodBus.Alive() and Dh.Active do
 			task.wait(1)
 			pcall(Dh.Sample)
+			pcall(Dh.OnPrompt)
 
 			sinceWrite += 1
 
@@ -1239,8 +1280,11 @@ Check = function(i)
 		return
 	end
 
-	-- The admin panel attribute the game puts on its staff; it is also watched, because it arrives after the join.
-	if Dh.WatchStaff(i) then
+	-- AdminPanelAllowed is on every player and was false for all of them when measured. It is assumed to turn true for the
+	-- game's admins (not seen yet), and it is watched because the game can set it after the join.
+	local watched, isStaff = pcall(Dh.WatchStaff, i)
+
+	if watched and isStaff then
 		return
 	end
 
@@ -2604,7 +2648,7 @@ ShootGun = function(i)
 
 				-- One ShootGun per frame and tool was far above what the game's own client sends. The governor lets a tool
 				-- fire at its own cadence, and the raycast scan below only runs when it does.
-				if not (l:IsA("Tool") and l:FindFirstChild("Handle") and Dh.FireAllowed(l)) then
+				if not (l:IsA("Tool") and l:FindFirstChild("Handle") and Dh.SafeFire(l)) then
 					continue
 				end
 
