@@ -1070,7 +1070,10 @@ end
 
 -- Follow mode (the ss command): the bots stand on the ring around the owner, or around the player named, and walk
 -- with them. Standing still they play the idle emote.
-DhFollow = { on = false, who = nil, idleSince = nil, lastPos = nil, lastAt = 0, moving = true }
+DhFollow = {
+	on = false, who = nil, idleSince = nil, lastPos = nil, lastAt = 0, moving = true,
+	glide = 0, walking = false, walkAt = 0, walkSpeed = 0,
+}
 
 -- The idle emote is a catalog emote id. The Roblox client plays those with Humanoid:PlayEmoteAndGetAnimTrackById;
 -- that call worked for id 131108940793568 on all four test bots and returned the track of the emote's animation
@@ -1117,12 +1120,57 @@ DhFollowEmoteOn = function(humanoid)
 	end)
 end
 
+-- Walking while gliding. The follow loop moves the bot by CFrame, so its humanoid never feels a speed and the game's
+-- animate script would keep the standing pose. The script listens to Humanoid.Running, so the speed is handed to it
+-- through that signal; measured on LightZeroClaw60: Running(16) brings the run and walk tracks in (913376220 and
+-- 913402848) and stops the emote, Running(0) brings the idle tracks back.
+DhAnimateRun = function(humanoid, speed)
+	if typeof(firesignal) == "function" and humanoid then
+		pcall(firesignal, humanoid.Running, speed)
+	end
+end
+
+DhFollowWalkEnd = function()
+	local follow = DhFollow
+
+	if follow.walking then
+		follow.walking = false
+		follow.glide = 0
+
+		local character = LocalPlayer.Character
+		DhAnimateRun(character and character:FindFirstChildOfClass("Humanoid"), 0)
+	end
+end
+
+DhFollowWalk = function(humanoid, speed, now)
+	local follow = DhFollow
+
+	-- An animation the player picked (Floss! and the like, or Custom) stays as it is.
+	if CustomAnimationPlay or u87 ~= nil then
+		follow.walking = false
+		return
+	end
+
+	if speed > 2.5 then
+		if not follow.walking or now - follow.walkAt >= 0.3 or math.abs(speed - follow.walkSpeed) > 3 then
+			follow.walking = true
+			follow.walkAt = now
+			follow.walkSpeed = speed
+			DhAnimateRun(humanoid, math.min(speed, 20))
+		end
+	elseif follow.walking and speed < 1 then
+		follow.walking = false
+		DhAnimateRun(humanoid, 0)
+	end
+end
+
 DhFollowStop = function()
 	DhFollow.on = false
 	DhFollow.who = nil
 	DhFollow.idleSince = nil
 	DhFollow.lastPos = nil
 	DhFollowEmoteOff()
+	DhFollowWalkEnd()
 end
 
 -- Finds a player by the start of their name or display name (an exact name wins). Never this bot.
@@ -3112,6 +3160,11 @@ lib:AddConnection("Follow", RunService.Heartbeat:Connect(function(dt)
 
 	-- The sentry's work, the aura's volley, buying and reloading take the bot away; this loop brings it back after.
 	if not follow.on or u123 or u124 or DhSentry.active or (u79 and u83) or not DhBotReady() then
+		-- Something else has the bot for now: no walking pose while it stands there.
+		if follow.walking then
+			DhFollowWalkEnd()
+		end
+
 		return
 	end
 
@@ -3140,13 +3193,23 @@ lib:AddConnection("Follow", RunService.Heartbeat:Connect(function(dt)
 	local flat = Vector3.new(offset.X, 0, offset.Z).Magnitude
 	local now = os.clock()
 
+	local glide = 0
+
 	if offset.Magnitude > 30 then
 		root.CFrame = slot
 	else
 		local alpha = 1 - math.exp(-Dh.Smoothing * math.min(dt, 0.1))
 
 		root.CFrame = root.CFrame:Lerp(CFrame.new(target) * slot.Rotation, alpha)
+
+		local travelled = root.Position - rootPosition
+
+		glide = Vector3.new(travelled.X, 0, travelled.Z).Magnitude / math.max(dt, 0.004)
 	end
+
+	-- The speed it glides at, smoothed, drives the walking animation.
+	follow.glide += (glide - follow.glide) * math.min(1, dt * 10)
+	DhFollowWalk(humanoid, follow.glide, now)
 
 	-- Is the person walking? Looked at over 0.3 seconds, flat on the ground.
 	if not follow.lastPos then
