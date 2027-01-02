@@ -1198,7 +1198,7 @@ DhFollow = { on = false, who = nil }
 -- "xaviersobased" in the catalog, returns the track of animation 113330127557317, 2.97 s, looped), or one of the
 -- looping animations of the Floss! ... Griddy! commands, which the Real Time loop keeps playing through u87.
 -- current is the chosen emote ({ kind = "emote" or "anim", id, name }), keep says the bot must stay on it.
-DhEmote = { track = nil, pending = false, failures = 0, failedAt = 0, reported = nil, keep = false, current = nil, checkAt = 0, names = {} }
+DhEmote = { track = nil, humanoid = nil, pending = false, failures = 0, failedAt = 0, reported = nil, keep = false, current = nil, checkAt = 0, names = {} }
 
 -- The same ids as the Floss! ... Griddy! commands.
 DhEmoteAnims = {
@@ -1433,6 +1433,7 @@ DhFollowEmoteOn = function(humanoid)
 			-- Above the tool animation the game plays while a gun is equipped (the Stepped loop sets that one to Action3).
 			track.Priority = Enum.AnimationPriority.Action4
 			DhEmote.track = track
+			DhEmote.humanoid = humanoid
 			DhEmote.failures = 0
 		else
 			DhEmote.failures += 1
@@ -3585,8 +3586,9 @@ lib:AddConnection("Emote", RunService.Heartbeat:Connect(function()
 		return
 	end
 
-	-- An emote that does not loop ends by itself: it is played again.
-	if emote.track and (not emote.track.IsPlaying or not emote.track:IsDescendantOf(game)) then
+	-- An emote that does not loop ends by itself, and a respawn brings a new humanoid: it is played again. (An
+	-- animation track has no parent, so IsPlaying and the humanoid it was started on are all there is to look at.)
+	if emote.track and (emote.humanoid ~= humanoid or not emote.track.IsPlaying) then
 		emote.track = nil
 	end
 
