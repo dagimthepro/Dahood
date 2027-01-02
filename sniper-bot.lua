@@ -112,11 +112,23 @@ local HideScreen = getgenv().Configuration.HideScreen
 local CustomPrefix = getgenv().Configuration.CustomPrefix
 local Fpscap = getgenv().Configuration.Fpscap
 
--- Settings for the circle formation, the follow mode and the idle emote. Each one is optional, so a
+-- Settings for the formation, the follow mode, the idle emote and the Block rate. Each one is optional, so a
 -- Configuration table from an older loader still works.
 local Dh = {
 	SpreadPrefix = getgenv().Configuration.SpreadPrefix or "SS",
-	Radius = tonumber(getgenv().Configuration.FormationRadius) or 7,
+	-- Nobody stands in front of the person: the bots stand in rows behind them. Radius is how far behind the first
+	-- row is, Spacing the gap between neighbours (sideways and from row to row), Columns how many stand side by side.
+	Radius = tonumber(getgenv().Configuration.FormationRadius) or 6,
+	Spacing = tonumber(getgenv().Configuration.FormationSpacing) or 5,
+	Columns = math.max(1, math.floor(tonumber(getgenv().Configuration.FormationColumns) or 2)),
+	-- How quickly a following bot closes the gap to its place, per second. 7 matches the stand's BodyPosition spring
+	-- (P 3500, D 500 settles like a 1/7 s lag).
+	Smoothing = tonumber(getgenv().Configuration.FollowSmoothing) or 7,
+	-- The original Real Time loop fired the Block remote twice on every frame. With five clients that flooded the
+	-- server's queue for the busiest bots (a "Data Ping" of 130 s was measured). Now one pair per BlockInterval
+	-- seconds at most; 0 brings back the original every-frame behaviour.
+	BlockInterval = tonumber(getgenv().Configuration.BlockInterval) or 0.05,
+	BlockAt = 0,
 	FollowEmote = getgenv().Configuration.FollowEmote,
 	-- false after the exit command: the game hooks below then pass everything through untouched.
 	Active = true,
@@ -1020,17 +1032,17 @@ task.spawn(function()
 	end
 end)
 
--- Where this bot stands on the ring around `center` (a player): bots are spread evenly, starting in front of the
--- person, so with four bots they take front, left, back and right. faceCenter: look at the person (summon), or
--- look the way the person looks (follow). Only the person's heading is used, never their tilt.
-DhRingCFrame = function(center, faceCenter)
+-- Where this bot stands behind `center` (a player). Nobody stands in front: the bots take rows behind the person,
+-- Dh.Columns side by side (two by default), every further row Dh.Spacing studs behind the one before. With four
+-- bots that is two at the back left and right, and two more behind those. The bot looks the way the person looks.
+-- Only the person's heading is used, never their tilt.
+DhSlotCFrame = function(center)
 	local root = center and center.Character and center.Character:FindFirstChild("HumanoidRootPart")
 
 	if not root then
 		return nil
 	end
 
-	local count = #DhRoster
 	local index = 0
 
 	for position, name in ipairs(DhRoster) do
@@ -1041,19 +1053,19 @@ DhRingCFrame = function(center, faceCenter)
 		end
 	end
 
-	-- Neighbours stay at least 4 studs apart, however many bots there are.
-	local radius = math.max(Dh.Radius, 4 * count / (2 * math.pi))
-	local angle = index * 2 * math.pi / count
+	-- A roster that does not list this bot yet (the status files are not read) counts as this bot alone.
+	local count = math.max(#DhRoster, index + 1)
+	local columns = math.min(Dh.Columns, count)
+	local row = math.floor(index / columns)
+	local column = index % columns
+	local inRow = math.min(columns, count - row * columns)
+	local side = (column - (inRow - 1) / 2) * Dh.Spacing
+	local back = Dh.Radius + row * Dh.Spacing
 	local look = root.CFrame.LookVector
 	local yaw = math.atan2(-look.X, -look.Z)
-	local ring = CFrame.new(root.Position) * CFrame.Angles(0, yaw, 0)
-	local position = (ring * CFrame.new(-radius * math.sin(angle), 0, -radius * math.cos(angle))).Position
+	local frame = CFrame.new(root.Position) * CFrame.Angles(0, yaw, 0)
 
-	if faceCenter then
-		return CFrame.lookAt(position, Vector3.new(root.Position.X, position.Y, root.Position.Z))
-	end
-
-	return CFrame.new(position) * CFrame.Angles(0, yaw, 0)
+	return CFrame.new((frame * CFrame.new(side, 0, back)).Position) * CFrame.Angles(0, yaw, 0)
 end
 
 -- Follow mode (the ss command): the bots stand on the ring around the owner, or around the player named, and walk
@@ -1806,9 +1818,9 @@ Summon = function(i)
 				u99 = false
 			end
 
-			-- Own place on the ring around the person, found again on every pass (the person may move while the bot
-			-- is busy reloading or buying).
-			local slot = DhRingCFrame(owner, true)
+			-- Own place behind the person, found again on every pass (the person may move while the bot is busy
+			-- reloading or buying).
+			local slot = DhSlotCFrame(owner)
 			local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
 
 			if slot and root then
@@ -3091,9 +3103,11 @@ lib:AddConnection("Gun Loop", RunService.Heartbeat:Connect(function()
 		end
 	end
 end))
--- Follow (ss): keeps the bot on its place of the ring around the owner, or the player named. Close by it walks,
--- far away it jumps. Standing still, it plays the idle emote.
-lib:AddConnection("Follow", RunService.Heartbeat:Connect(function()
+-- Follow (ss): keeps the bot on its place behind the owner, or the player named. It moves the way the stand does:
+-- each frame it closes part of the gap to its place, so it glides smoothly along with the person and never walks
+-- at the slow speed of a blocking player. Further away than 30 studs it jumps. Standing still, it plays the idle
+-- emote.
+lib:AddConnection("Follow", RunService.Heartbeat:Connect(function(dt)
 	local follow = DhFollow
 
 	-- The sentry's work, the aura's volley, buying and reloading take the bot away; this loop brings it back after.
@@ -3106,7 +3120,7 @@ lib:AddConnection("Follow", RunService.Heartbeat:Connect(function()
 	local character = LocalPlayer.Character
 	local root = character:FindFirstChild("HumanoidRootPart")
 	local humanoid = character:FindFirstChildOfClass("Humanoid")
-	local slot = DhRingCFrame(person, false)
+	local slot = DhSlotCFrame(person)
 
 	if not (personRoot and root and humanoid and slot) then
 		return
@@ -3117,16 +3131,21 @@ lib:AddConnection("Follow", RunService.Heartbeat:Connect(function()
 		u99 = false
 	end
 
-	local offset = slot.Position - root.Position
+	-- Height: on level ground the bot keeps its own (its humanoid holds it on the floor); a big difference in height
+	-- (stairs, a roof, a jump) is followed.
+	local rootPosition = root.Position
+	local height = math.abs(slot.Position.Y - rootPosition.Y) < 4 and rootPosition.Y or slot.Position.Y
+	local target = Vector3.new(slot.Position.X, height, slot.Position.Z)
+	local offset = target - rootPosition
 	local flat = Vector3.new(offset.X, 0, offset.Z).Magnitude
 	local now = os.clock()
 
-	if offset.Magnitude > 14 then
+	if offset.Magnitude > 30 then
 		root.CFrame = slot
-	elseif flat > 1.2 then
-		humanoid:MoveTo(slot.Position)
 	else
-		humanoid:MoveTo(root.Position)
+		local alpha = 1 - math.exp(-Dh.Smoothing * math.min(dt, 0.1))
+
+		root.CFrame = root.CFrame:Lerp(CFrame.new(target) * slot.Rotation, alpha)
 	end
 
 	-- Is the person walking? Looked at over 0.3 seconds, flat on the ground.
@@ -3835,9 +3854,15 @@ lib:AddConnection("Real Time", RunService.Heartbeat:Connect(function()
 	end
 
 	if LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart") and LocalPlayer.Character:FindFirstChild("Humanoid") then
-		MainEvent:FireServer("Block", true)
-		wait()
-		MainEvent:FireServer("Block", false)
+		-- At most one pair per Dh.BlockInterval seconds (see the note at Dh).
+		local clock = os.clock()
+
+		if clock - Dh.BlockAt >= Dh.BlockInterval then
+			Dh.BlockAt = clock
+			MainEvent:FireServer("Block", true)
+			wait()
+			MainEvent:FireServer("Block", false)
+		end
 	end
 
 	if InstantRespawn then

@@ -63,9 +63,13 @@ local DEFAULT_SNIPER = {
     Message = { "gg" },
     SummonPrefix = "S",                 -- the text that summons the bot (typed into the bar)
     VoidingPrefix = "V",                -- the text that sends the bot into the void (typed into the bar)
-    SpreadPrefix = "SS",                -- summon on a circle around you, then walk with you ("ss name" follows that player)
-    FormationRadius = 7,                -- studs between you (or the player followed) and the bots on the circle
+    SpreadPrefix = "SS",                -- summon behind you, then glide with you ("ss name" follows that player)
+    FormationRadius = 6,                -- studs from you (or the player followed) to the first row of bots behind you
+    FormationSpacing = 5,               -- studs between neighbouring bots, sideways and from row to row
+    FormationColumns = 2,               -- bots side by side in a row (1 = one single file behind you)
+    FollowSmoothing = 7,                -- how fast a following bot closes the gap per second (7 = the stand's feel)
     FollowEmote = 131108940793568,      -- emote id the bots play while you stand still after ss; false turns it off
+    BlockInterval = 0.05,               -- seconds between the bots' Block remote calls; 0 = every frame like the original (lags the server)
     AutoMod = false,                    -- not read by this build of the bot
     CrewID = false,                     -- your crew's id (number) for the Crew! command
     VoidView = false,
