@@ -893,20 +893,20 @@ DahoodBus = (function(botKind)
 		return genv[tokenKey] == token
 	end
 
-	-- Names of the other bots of this owner of the given kind ("sniper" or "stand") that report in through the bus
-	-- folder right now (fresh status file). Used for the circle formation and for the bots' own whitelist.
-	function bus.Peers(kind)
-		local names = {}
+	-- The other bots of this owner of the given kind ("sniper" or "stand") that report in through the bus folder
+	-- right now (fresh status file), as { name = ..., flags = <the switches they show, see bus.Flag> }.
+	local function scanPeers(kind)
+		local peers = {}
 
 		if type(listfiles) ~= "function" or not isfolder(DIR) then
-			return names
+			return peers
 		end
 
 		local mine = ownerKey()
 		local okList, files = pcall(listfiles, DIR)
 
 		if not okList or type(files) ~= "table" then
-			return names
+			return peers
 		end
 
 		for _, path in ipairs(files) do
@@ -925,12 +925,110 @@ DahoodBus = (function(botKind)
 				if okJson and type(data) == "table" and data.owner == mine and data.kind == kind
 					and type(data.bot) == "string" and data.bot ~= botName
 					and math.abs(os.time() - (tonumber(data.t) or 0)) <= 6 then
-					table.insert(names, data.bot)
+					table.insert(peers, { name = data.bot, flags = type(data.f) == "table" and data.f or {} })
 				end
 			end
 		end
 
+		return peers
+	end
+
+	-- Names of those bots. Used for the circle formation and for the bots' own whitelist.
+	function bus.Peers(kind)
+		local names = {}
+
+		for _, peer in ipairs(scanPeers(kind)) do
+			table.insert(names, peer.name)
+		end
+
 		return names
+	end
+
+	-- The same bots with their switches: the sentry asks who can take a job right now (f.sr).
+	function bus.PeerFlags(kind)
+		return scanPeers(kind)
+	end
+
+	-- Sentry claims: one small file per offender, dahood_bus/sentry_<user id>.json, written by the bot that takes the
+	-- offender. "hb" is renewed every second while it works on the job, "done" marks a finished job. Times are unix
+	-- milliseconds, the same clock on every client of this computer.
+	local function claimPath(userId)
+		return DIR .. "/sentry_" .. tostring(userId) .. ".json"
+	end
+
+	-- Every claim of this owner that can be read, as { o = offender user id, name, bot, t, hb, done }.
+	function bus.Claims()
+		local claims = {}
+
+		if type(listfiles) ~= "function" or not isfolder(DIR) then
+			return claims
+		end
+
+		local mine = ownerKey()
+		local okList, files = pcall(listfiles, DIR)
+
+		if not okList or type(files) ~= "table" then
+			return claims
+		end
+
+		for _, path in ipairs(files) do
+			local base = string.match(path, "[^/\\]+$") or path
+
+			if string.match(base, "^sentry_%d+%.json$") then
+				local okRead, raw = pcall(readfile, path)
+				local okJson, data = false, nil
+
+				if okRead then
+					okJson, data = pcall(function()
+						return HttpService:JSONDecode(raw)
+					end)
+				end
+
+				if okJson and type(data) == "table" and data.v == 1 and data.owner == mine and type(data.o) == "number"
+					and type(data.bot) == "string" and type(data.hb) == "number" then
+					table.insert(claims, {
+						o = data.o,
+						name = tostring(data.name),
+						bot = data.bot,
+						t = tonumber(data.t) or data.hb,
+						hb = data.hb,
+						done = data.done == true
+					})
+				end
+			end
+		end
+
+		return claims
+	end
+
+	-- Writes this bot's claim on an offender: { o, name, t, hb, done }. false when the file could not be written.
+	function bus.ClaimWrite(claim)
+		return (pcall(function()
+			if not isfolder(DIR) then
+				makefolder(DIR)
+			end
+
+			writefile(claimPath(claim.o), HttpService:JSONEncode({
+				v = 1,
+				owner = ownerKey(),
+				o = claim.o,
+				name = claim.name,
+				bot = botName,
+				t = claim.t,
+				hb = claim.hb,
+				done = claim.done == true or nil
+			}))
+		end))
+	end
+
+	function bus.ClaimDrop(userId)
+		pcall(function()
+			local path = claimPath(userId)
+
+			if isfile(path) then
+				delfile(path)
+			end
+		end)
 	end
 
 	-- Ends this bot's poll loop and removes its status file, so the bar stops counting it. Yields briefly, so call it
@@ -1512,7 +1610,7 @@ end
 
 -- Loop stomp (the ls command) and the sentry's work list.
 DhLS = false
-DhSentry = { on = false, stomp = false, active = false, polledAt = 0, queue = {}, last = {} }
+DhSentry = { on = false, stomp = false, active = false, polledAt = 0, queue = {}, last = {}, pending = {} }
 
 -- Some answers are the same on every bot. Only the first bot of the roster says them, so the bar shows one line.
 DhLeadReply = function(text)
@@ -1791,7 +1889,14 @@ Stop = function()
 	end
 
 	DhLS = false
-	table.clear(DhSentry.queue)
+
+	-- Every other command ends the sentry's work too, and the bar is told which offenders were dropped; the claims this
+	-- bot holds go back to the other bots.
+	if DhSentryClear then
+		pcall(DhSentryClear, "a command took the bot")
+	else
+		table.clear(DhSentry.queue)
+	end
 
 	if u68 and u67 then
 		u68 = nil
@@ -2460,16 +2565,16 @@ end, true)
 Create("Sentry!", function()
 	DhSentry.on = true
 	DhSentry.stomp = false
-	DhLeadReply("Sentry on: whoever hurts the owner, a bot or a whitelisted player is knocked out.")
+	DhLeadReply(DhSentryOnText(false))
 end, true)
 Create("Sentrys!", function()
 	DhSentry.on = true
 	DhSentry.stomp = true
-	DhLeadReply("Sentry on: whoever hurts the owner, a bot or a whitelisted player is knocked out and stomped.")
+	DhLeadReply(DhSentryOnText(true))
 end, true)
 Create("UnSentry!", function()
 	DhSentry.on = false
-	table.clear(DhSentry.queue)
+	DhSentryClear()
 	table.clear(DhSentry.last)
 	DhSentry.active = false
 
@@ -3669,7 +3774,8 @@ end))
 -- Watches the owner, every bot and everyone on the whitelist. When one of them loses health or armor, the player in
 -- their LastDamager value is the offender and the bots knock that player out (sentry), or knock them out and stomp
 -- them (sentrys). Someone who kills a protected player is knocked out and stomped in both modes. Offenders wait in a
--- queue in the order they showed up and the bot works through it, so a second offender is never dropped.
+-- queue in the order they showed up and the bot works through it, so a second offender is never dropped. With several
+-- bots online each offender is taken by one bot only (see "Several bots, one bot per offender" below).
 
 -- What the sentry reads about a protected player: their character, health, armor, knocked out, dead and the last
 -- damager. nil when the character is not loaded.
@@ -3773,6 +3879,465 @@ DhSentryAdd = function(offender, escalate)
 	return true
 end
 
+-- Several bots, one bot per offender -------------------------------------------------------------------------------
+-- Every sniper bot watches everyone and sees the same hits. Without a rule they would all go after the same offender,
+-- get in each other's way, and only then turn to the next one. With more than one bot online an offender is taken by
+-- ONE bot: one that can act right now, with the fewest jobs; among equals the turn moves with the offender's user id,
+-- so two offenders start with two different bots. The other bots stand down and only step in when the bot that took
+-- the offender stops working on it (it left, is knocked out, or got a command).
+--
+-- The bot that takes an offender writes dahood_bus/sentry_<offender user id>.json and renews it once a second. A bot
+-- that can take jobs shows f.sr in its status file. Everything is read from those files, no bot asks another bot. The
+-- best bot takes the offender in the moment the hit is seen; the next one would take it 0.4 s later if it is still
+-- unclaimed, and so on. When the files cannot be read or written, a bot works on its own, as a single bot always did.
+
+DhNowMs = function()
+	return DateTime.now().UnixTimestampMillis
+end
+
+-- Which server this bot is in. A bot in another server cannot take an offender of this one, so the readiness switch
+-- f.sr carries this id and only bots with the same id count as free.
+DhServerKey = (function()
+	local okId, id = pcall(function()
+		return game.JobId
+	end)
+
+	return (okId and type(id) == "string" and id ~= "") and id or "local"
+end)()
+
+-- Can this bot start on a sentry job now? Not while a command has it, it is buying or reloading, or it is knocked out.
+DhSentryCanAct = function()
+	return not (u76 or u75 or u74 or u77 or u78 or u123 or u124) and DhBotReady()
+end
+
+-- The order in which the bots should take an offender: bots that can act first, fewer jobs first, and among equals
+-- the turn moves with the offender's user id. `bots` is a list of { name, ready, load }. Returns the names, best first.
+-- Pure: every bot works out the same list from the same input.
+DhSentryOrder = function(bots, userId)
+	local list = {}
+
+	for _, bot in ipairs(bots) do
+		table.insert(list, { name = bot.name, ready = bot.ready and true or false, load = bot.load or 0 })
+	end
+
+	table.sort(list, function(a, b)
+		return string.lower(a.name) < string.lower(b.name)
+	end)
+
+	local shift = #list > 0 and userId % #list or 0
+
+	for index, bot in ipairs(list) do
+		bot.turn = (index - 1 - shift) % #list
+	end
+
+	table.sort(list, function(a, b)
+		if a.ready ~= b.ready then
+			return a.ready
+		end
+
+		if a.load ~= b.load then
+			return a.load < b.load
+		end
+
+		return a.turn < b.turn
+	end)
+
+	local names = {}
+
+	for _, bot in ipairs(list) do
+		table.insert(names, bot.name)
+	end
+
+	return names
+end
+
+-- The bots that can take jobs and who holds which claim, read from the bus folder at most four times a second.
+-- cluster.ok is false when the files cannot be read; the caller then works alone. A bot shows f.sr = <server id>
+-- in its status file while its sentry is on and it can start a job (see the Sentry heartbeat).
+DhSentryCluster = function(force)
+	local sentry = DhSentry
+	local clock = os.clock()
+	local cached = sentry.cluster
+
+	if not force and cached and clock - cached.at < 0.25 then
+		return cached
+	end
+
+	local cluster = { at = clock, ok = false, bots = {}, claims = {}, stamp = DhNowMs() }
+
+	sentry.cluster = cluster
+
+	local okPeers, peers = pcall(DahoodBus.PeerFlags, "sniper")
+	local okClaims, claims = pcall(DahoodBus.Claims)
+
+	if not (okPeers and okClaims and type(peers) == "table" and type(claims) == "table") then
+		return cluster
+	end
+
+	cluster.ok = true
+
+	local online = { [LocalPlayer.Name] = true }
+
+	for _, peer in ipairs(peers) do
+		online[peer.name] = true
+	end
+
+	local load = {}
+
+	for _, claim in ipairs(claims) do
+		local age = cluster.stamp - claim.hb
+
+		if claim.done then
+			-- A finished job stays for a minute so that the bots that only watched it forget it too.
+			if age <= 60000 then
+				cluster.claims[claim.o] = claim
+			else
+				pcall(DahoodBus.ClaimDrop, claim.o)
+			end
+		elseif age <= 4000 and online[claim.bot] then
+			cluster.claims[claim.o] = claim
+			load[claim.bot] = (load[claim.bot] or 0) + 1
+		elseif age > 120000 then
+			-- Left behind by a bot that is gone.
+			pcall(DahoodBus.ClaimDrop, claim.o)
+		end
+	end
+
+	table.insert(cluster.bots, { name = LocalPlayer.Name, ready = (sentry.on and DhSentryCanAct()) and true or false, load = load[LocalPlayer.Name] or 0 })
+
+	for _, peer in ipairs(peers) do
+		table.insert(cluster.bots, { name = peer.name, ready = peer.flags.sr == DhServerKey, load = load[peer.name] or 0 })
+	end
+
+	return cluster
+end
+
+-- Gives a claim of this bot back: a "done" mark when the job is finished (the bots that only watched forget the
+-- offender), or the file is deleted so that another bot can take over.
+DhSentryRelease = function(job, finished)
+	if not job.claimed then
+		return
+	end
+
+	job.claimed = false
+
+	if finished then
+		local stamp = DhNowMs()
+
+		if not DahoodBus.ClaimWrite({ o = job.player.UserId, name = job.player.Name, t = job.claimedAt or stamp, hb = stamp, done = true }) then
+			pcall(DahoodBus.ClaimDrop, job.player.UserId)
+		end
+	else
+		pcall(DahoodBus.ClaimDrop, job.player.UserId)
+	end
+end
+
+-- Says something about a job. The bot that holds the claim answers for it; a bot that works without a claim (alone,
+-- or because the files cannot be used) lets the first bot of the roster answer, so the bar shows one line.
+DhSentryNote = function(job, text)
+	if job.claimed then
+		BotReply(text)
+	else
+		DhLeadReply(text)
+	end
+end
+
+-- Ends all of this bot's sentry work: the queue, the jobs it only watches and the claims it holds. `reason` is told
+-- to the bar for every job of the queue that was cut short.
+DhSentryClear = function(reason)
+	local sentry = DhSentry
+
+	for _, job in ipairs(sentry.queue) do
+		if reason then
+			pcall(DhSentryNote, job, "Sentry: dropped " .. job.player.Name .. " (" .. reason .. ")")
+		end
+
+		pcall(DhSentryRelease, job, false)
+	end
+
+	table.clear(sentry.queue)
+	table.clear(sentry.pending)
+	sentry.cluster = nil
+	sentry.blockedSince = nil
+end
+
+-- Takes a finished or dropped job out of the queue, gives its claim back as "done" and says how it ended.
+DhSentryFinish = function(job, text)
+	local index = table.find(DhSentry.queue, job)
+
+	if index then
+		table.remove(DhSentry.queue, index)
+	end
+
+	if job.announce then
+		pcall(DhSentryNote, job, job.announce)
+		job.announce = nil
+	end
+
+	if text then
+		pcall(DhSentryNote, job, text)
+	end
+
+	pcall(DhSentryRelease, job, true)
+end
+
+-- Puts a job into this bot's queue and says so. `coordinated` is true when a claim file was written for it.
+DhSentryTake = function(pending, coordinated)
+	local sentry = DhSentry
+
+	sentry.cluster = nil
+
+	if not DhSentryAdd(pending.player, pending.escalate) then
+		return
+	end
+
+	local job = sentry.queue[#sentry.queue]
+
+	job.claimed = coordinated
+	job.claimedAt = pending.claimedAt
+	job.text = pending.text
+	job.deadline = pending.deadline or job.deadline
+
+	local text = pending.text .. (coordinated and (" - " .. LocalPlayer.Name .. " takes it") or "") .. (#sentry.queue > 1 and " (queued)" or "")
+
+	if coordinated then
+		-- Said when the claim has held for a moment: two bots that claimed in the same instant sort it out within a
+		-- quarter of a second, and only the one that keeps the offender announces it.
+		job.announce = text
+		job.announceAt = os.clock() + 0.35
+	else
+		DhSentryNote(job, text)
+	end
+end
+
+-- This bot takes an offender: writes the claim (when the bots coordinate) and queues the job.
+DhSentryClaim = function(pending, coordinated)
+	local written = false
+
+	if coordinated then
+		pending.claimedAt = DhNowMs()
+		written = DahoodBus.ClaimWrite({ o = pending.player.UserId, name = pending.player.Name, t = pending.claimedAt, hb = pending.claimedAt })
+	end
+
+	DhSentryTake(pending, written)
+end
+
+-- A hit was seen: one job per offender. A bot that is alone queues it at once; with several bots online the job is
+-- offered to the claim rules (DhSentryTick) and exactly one bot takes it.
+DhSentryOffer = function(offender, escalate, victim, kind)
+	local sentry = DhSentry
+	local clock = os.clock()
+
+	for _, list in ipairs({ sentry.queue, sentry.pending }) do
+		for _, job in ipairs(list) do
+			if job.player == offender then
+				job.escalate = job.escalate or escalate
+				job.deadline = clock + 45
+
+				return
+			end
+		end
+	end
+
+	local pending = {
+		player = offender,
+		escalate = escalate,
+		text = "Sentry: " .. offender.Name .. " " .. (kind == "death" and "killed " or "hurt ") .. victim.Name,
+		since = clock,
+		sinceMs = DhNowMs(),
+		deadline = clock + 45
+	}
+
+	if #DhRoster <= 1 then
+		DhSentryTake(pending, false)
+
+		return
+	end
+
+	table.insert(sentry.pending, pending)
+	pcall(DhSentryTick, true)
+end
+
+-- Four times a second: keeps this bot's claims alive, hands them back when the bot cannot act, and decides for every
+-- offered job whether this bot takes it now.
+DhSentryTick = function(force)
+	local sentry = DhSentry
+	local clock = os.clock()
+
+	-- Nothing to coordinate: no offered job and no job with a claim (a bot that works alone never reads the bus here).
+	local coordinating = #sentry.pending > 0
+
+	for _, job in ipairs(sentry.queue) do
+		if job.claimed then
+			coordinating = true
+
+			break
+		end
+	end
+
+	if not coordinating then
+		sentry.blockedSince = nil
+
+		return
+	end
+
+	if not force and clock - (sentry.tickedAt or 0) < 0.25 then
+		return
+	end
+
+	sentry.tickedAt = clock
+
+	local me = LocalPlayer.Name
+	local cluster = DhSentryCluster(force)
+	local stamp = cluster.stamp
+	local canAct = DhSentryCanAct()
+
+	if canAct then
+		sentry.blockedSince = nil
+	elseif not sentry.blockedSince then
+		sentry.blockedSince = clock
+	end
+
+	-- A bot that cannot act for two seconds hands its claims back, so that a bot that can takes the offenders over.
+	local handBack = sentry.blockedSince ~= nil and clock - sentry.blockedSince > 2
+
+	-- This bot's own claimed jobs. The claim file is the truth: when another bot's name stands in it, that bot took
+	-- the offender (two bots that claimed in the same moment end up with the one that wrote last), and this bot
+	-- stands down. A claim that is not there (or not readable) is written again.
+	for index = #sentry.queue, 1, -1 do
+		local job = sentry.queue[index]
+
+		if job.claimed then
+			local claim = cluster.ok and cluster.claims[job.player.UserId] or nil
+			local lost = claim ~= nil and not claim.done and claim.bot ~= me
+			local finished = claim ~= nil and claim.done and claim.bot ~= me and claim.hb >= (job.claimedAt or 0)
+
+			if finished then
+				-- Another bot got the same offender knocked out first.
+				table.remove(sentry.queue, index)
+			elseif lost or handBack then
+				if not lost then
+					pcall(DhSentryRelease, job, false)
+				end
+
+				job.claimed = false
+				table.remove(sentry.queue, index)
+				table.insert(sentry.pending, {
+					player = job.player,
+					escalate = job.escalate,
+					text = job.text or ("Sentry: " .. job.player.Name),
+					since = clock,
+					sinceMs = stamp,
+					deadline = job.deadline,
+					claimedBy = lost and claim.bot or nil,
+					seenClaim = lost or nil
+				})
+			else
+				if job.announce and clock >= job.announceAt then
+					local text = job.announce
+
+					job.announce = nil
+					BotReply(text)
+				end
+
+				if cluster.ok and clock - (job.beatAt or 0) >= 1 then
+					job.beatAt = clock
+					DahoodBus.ClaimWrite({ o = job.player.UserId, name = job.player.Name, t = job.claimedAt, hb = stamp })
+				end
+			end
+		end
+	end
+
+	-- The offered jobs: another bot has it, it is finished, or this bot takes it when its turn has come.
+	for index = #sentry.pending, 1, -1 do
+		local pending = sentry.pending[index]
+		local offender = pending.player
+
+		if clock > pending.deadline or offender.Parent == nil then
+			table.remove(sentry.pending, index)
+
+			if not pending.seenClaim then
+				DhLeadReply("Sentry: dropped " .. offender.Name .. " (" .. (offender.Parent == nil and "left the game" or "no bot was free for 45 s") .. ")")
+			end
+		else
+			local claim = cluster.ok and cluster.claims[offender.UserId] or nil
+
+			if claim and claim.done and claim.hb >= pending.sinceMs then
+				-- Another bot finished this offender after the hit was seen.
+				table.remove(sentry.pending, index)
+			elseif claim and not claim.done and claim.bot ~= me then
+				pending.claimedBy = claim.bot
+				pending.seenClaim = true
+			else
+				if pending.claimedBy then
+					-- The bot that had it let go: the turns start again now.
+					pending.claimedBy = nil
+					pending.since = clock
+					pending.sinceMs = stamp
+				end
+
+				local wanted = false
+
+				if not cluster.ok then
+					wanted = true
+				elseif canAct then
+					local ready = {}
+
+					for _, bot in ipairs(cluster.bots) do
+						ready[bot.name] = bot.ready
+					end
+
+					local rank = 0
+
+					for _, name in ipairs(DhSentryOrder(cluster.bots, offender.UserId)) do
+						if ready[name] then
+							rank += 1
+						end
+
+						if name == me then
+							break
+						end
+					end
+
+					wanted = stamp - pending.sinceMs >= (rank - 1) * 400
+				end
+
+				if wanted then
+					table.remove(sentry.pending, index)
+					DhSentryClaim(pending, cluster.ok)
+				end
+			end
+		end
+	end
+end
+
+-- The whitelisted players that are in the server now, by name (the owner and the bots are always guarded). The sentry
+-- guards only this bot's normal whitelist, not the aura whitelist; each bot keeps its own list.
+DhSentryGuarded = function()
+	local names = {}
+
+	for _, player in ipairs(Players:GetPlayers()) do
+		if not DhIsProtected(player) and table.find(Whitelist, player.UserId) then
+			table.insert(names, player.Name)
+		end
+	end
+
+	table.sort(names, function(a, b)
+		return string.lower(a) < string.lower(b)
+	end)
+
+	return names
+end
+
+-- The line the bar shows when the sentry is switched on.
+DhSentryOnText = function(stomp)
+	local guarded = DhSentryGuarded()
+
+	return "Sentry on: whoever hurts the owner, a bot or a whitelisted player ("
+		.. (#guarded > 0 and table.concat(guarded, ", ") or "none in this server on " .. LocalPlayer.Name .. "'s whitelist")
+		.. ") is knocked out" .. (stomp and " and stomped." or ".")
+end
+
 -- One look at every protected player. New offenders go into the queue.
 DhSentryWatch = function()
 	local sentry = DhSentry
@@ -3792,8 +4357,8 @@ DhSentryWatch = function()
 			if kind then
 				local offender = DhSentryOffender(player, previous, current)
 
-				if offender and DhSentryAdd(offender, sentry.stomp or kind == "death") then
-					DhLeadReply("Sentry: " .. offender.Name .. " " .. (kind == "death" and "killed " or "hurt ") .. player.Name .. (#sentry.queue > 1 and " (queued)" or ""))
+				if offender then
+					DhSentryOffer(offender, sentry.stomp or kind == "death", player, kind)
 				end
 			end
 		end
@@ -3820,7 +4385,8 @@ DhBotReady = function()
 		and not (lib:Is_KO(LocalPlayer) and lib:Is_KO(LocalPlayer).Value)
 end
 
--- Works on the first offender in the queue: shoot until knocked out, then stomp when the job asks for it.
+-- Works on the first offender in the queue: shoot until knocked out, then stomp when the job asks for it. Every job
+-- ends with one line to the bar that says how: knocked out, stomped, dead, or dropped and why.
 DhSentryAct = function()
 	local sentry = DhSentry
 	local job = sentry.queue[1]
@@ -3842,19 +4408,37 @@ DhSentryAct = function()
 		return
 	end
 
-	-- Another command has the bot, or it is buying or reloading: the queue waits.
-	if u76 or u75 or u74 or u77 or u78 or u123 or u124 or not DhBotReady() then
+	-- Another command has the bot, or it is buying or reloading: the queue waits. A bot that waits for more than a few
+	-- seconds says why once, and after two seconds (see DhSentryTick) it hands a claimed job to a bot that is free.
+	if not DhSentryCanAct() then
+		local clock = os.clock()
+
+		job.blockedAt = job.blockedAt or clock
+
+		if not job.noteBusy and clock - job.blockedAt > 4 then
+			job.noteBusy = true
+
+			local reason = (u76 or u75 or u74 or u77 or u78) and "a command has the bot"
+				or (u123 or u124) and "it is buying or reloading"
+				or "it is knocked out or has no character"
+
+			pcall(DhSentryNote, job, "Sentry: " .. LocalPlayer.Name .. " cannot start on " .. job.player.Name .. " yet, " .. reason)
+		end
+
 		return
 	end
 
+	job.blockedAt = nil
+
 	local offender = job.player
 	-- Players is a CloneRef here, so "offender.Parent == Players" is never true: a player that left has no parent.
-	local character = offender.Parent ~= nil and offender.Character
+	local left = offender.Parent == nil
+	local character = not left and offender.Character
 	local root = character and character:FindFirstChild("HumanoidRootPart")
 	local torso = character and character:FindFirstChild("UpperTorso")
 
-	if os.clock() > job.deadline or not (root and torso and character:FindFirstChild("Head") and character:FindFirstChild("Humanoid")) then
-		table.remove(sentry.queue, 1)
+	if left or os.clock() > job.deadline or not (root and torso and character:FindFirstChild("Head") and character:FindFirstChild("Humanoid")) then
+		DhSentryFinish(job, "Sentry: dropped " .. offender.Name .. " (" .. (left and "left the game" or os.clock() > job.deadline and "no new hit for 45 s" or "no character") .. ")")
 
 		return
 	end
@@ -3866,11 +4450,23 @@ DhSentryAct = function()
 	local dead = lib:Is_Dead(offender) and lib:Is_Dead(offender).Value
 
 	if dead then
-		table.remove(sentry.queue, 1)
+		DhSentryFinish(job, "Sentry: " .. offender.Name .. (job.stomped and " stomped" or " is dead"))
 	elseif character:FindFirstChildOfClass("ForceField") or character:FindFirstChild("GRABBING_CONSTRAINT") then
-		-- Cannot be hurt yet (spawn protection) or someone is carrying them: wait out of reach.
+		-- Cannot be hurt yet (spawn protection) or someone is carrying them: wait out of reach. Another job in the queue
+		-- does not wait behind this one.
 		if not u99 then
 			u99 = true
+		end
+
+		if not job.noteShield then
+			job.noteShield = true
+			pcall(DhSentryNote, job, "Sentry: " .. offender.Name .. " cannot be hurt now (forcefield or carried), waiting")
+		end
+
+		if #sentry.queue > 1 and os.clock() - (job.turnedAt or 0) >= 1 then
+			job.turnedAt = os.clock()
+			table.remove(sentry.queue, 1)
+			table.insert(sentry.queue, job)
 		end
 	elseif not knockedOut then
 		if u99 then
@@ -3885,11 +4481,12 @@ DhSentryAct = function()
 			u99 = false
 		end
 
+		job.stomped = true
 		MoveTo(CFrame.new(torso.Position) * CFrame.new(math.random(-RandomStompOffset, RandomStompOffset), StompHeight, math.random(-RandomStompOffset, RandomStompOffset)))
 		MainEvent:FireServer("Stomp")
 		Status("sentry: stomping " .. offender.Name)
 	else
-		table.remove(sentry.queue, 1)
+		DhSentryFinish(job, "Sentry: " .. offender.Name .. " knocked out")
 	end
 end
 
@@ -3897,12 +4494,42 @@ lib:AddConnection("Sentry", RunService.Heartbeat:Connect(function()
 	local sentry = DhSentry
 
 	if not sentry.on then
+		if sentry.showsReady then
+			sentry.showsReady = false
+			DahoodBus.Flag("sr", nil)
+		end
+
 		return
 	end
 
-	if os.clock() - (sentry.polledAt or 0) >= 0.1 then
-		sentry.polledAt = os.clock()
+	local clock = os.clock()
+
+	-- The other bots read this switch: this bot's sentry is on and it can start on an offender in this server.
+	if clock - (sentry.flagAt or 0) >= 0.25 then
+		sentry.flagAt = clock
+		sentry.showsReady = true
+		DahoodBus.Flag("sr", DhSentryCanAct() and DhServerKey or nil)
+	end
+
+	if clock - (sentry.polledAt or 0) >= 0.1 then
+		sentry.polledAt = clock
 		pcall(DhSentryWatch)
+
+		local okTick, errTick = pcall(DhSentryTick)
+
+		if not okTick then
+			-- The claim rules broke: never leave the sentry idle because of it. Work alone, like a single bot.
+			if not sentry.tickFailed then
+				sentry.tickFailed = true
+				BotReply("Sentry: claim rules failed (" .. tostring(errTick) .. "), " .. LocalPlayer.Name .. " works alone")
+			end
+
+			for _, pending in ipairs(table.clone(sentry.pending)) do
+				pcall(DhSentryTake, pending, false)
+			end
+
+			table.clear(sentry.pending)
+		end
 	end
 
 	DhSentryAct()
@@ -4891,7 +5518,8 @@ DhExit = function()
 
 		DhSentry.on = false
 		DhSentry.active = false
-		table.clear(DhSentry.queue)
+		pcall(DhSentryClear)
+		pcall(DahoodBus.Flag, "sr", nil)
 		table.clear(DhSentry.last)
 
 		pcall(DhEmoteStop)
