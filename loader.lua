@@ -70,7 +70,7 @@ local DEFAULT_SNIPER = {
     FollowSmoothing = 7,                -- how fast a following bot closes the gap per second (7 = the stand's feel)
     FollowPose = true,                  -- bots read your real position from a file the bar writes (about 0.3 s less lag than Roblox shows them)
     FollowLead = false,                 -- seconds a bot aims ahead of you while you move; false = 1 / FollowSmoothing, 0 = off
-    FollowEmote = 131108940793568,      -- emote id the bots play while you stand still after ss; false turns it off
+    FollowEmote = 131108940793568,      -- emote the bots play all the time after ss (and what "emote default" picks); false = none
     BlockInterval = 0.05,               -- seconds between the bots' Block remote calls; 0 = every frame like the original (lags the server)
     AutoMod = false,                    -- not read by this build of the bot
     CrewID = false,                     -- your crew's id (number) for the Crew! command
