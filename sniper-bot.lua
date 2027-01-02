@@ -4251,6 +4251,33 @@ DhExit = function()
 		pcall(function()
 			table.clear(getgenv().ChatConnection)
 		end)
+
+		-- lib:Unload() of the remote Handler does not disconnect anything: it calls a helper that is declared further
+		-- down in that file, so it stops with an error on the first connection (measured: every connection was still
+		-- live after exit). The loops made with lib:AddConnection are disconnected here.
+		pcall(function()
+			local function disconnect(connection)
+				if typeof(connection) == "RBXScriptConnection" then
+					if connection.Connected then
+						connection:Disconnect()
+					end
+				elseif type(connection) == "table" then
+					if type(connection.Disconnect) == "function" then
+						connection:Disconnect()
+					else
+						for _, inner in pairs(connection) do
+							disconnect(inner)
+						end
+					end
+				end
+			end
+
+			for _, connection in pairs(getgenv().Connections or {}) do
+				pcall(disconnect, connection)
+			end
+
+			table.clear(getgenv().Connections)
+		end)
 		pcall(function()
 			lib:Unload()
 		end)
