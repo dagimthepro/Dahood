@@ -1198,7 +1198,7 @@ DhFollow = { on = false, who = nil }
 -- "xaviersobased" in the catalog, returns the track of animation 113330127557317, 2.97 s, looped), or one of the
 -- looping animations of the Floss! ... Griddy! commands, which the Real Time loop keeps playing through u87.
 -- current is the chosen emote ({ kind = "emote" or "anim", id, name }), keep says the bot must stay on it.
-DhEmote = { track = nil, humanoid = nil, pending = false, failures = 0, failedAt = 0, reported = nil, keep = false, current = nil, checkAt = 0, names = {} }
+DhEmote = { track = nil, humanoid = nil, locked = nil, pending = false, failures = 0, failedAt = 0, reported = nil, keep = false, current = nil, checkAt = 0, names = {} }
 
 -- The same ids as the Floss! ... Griddy! commands.
 DhEmoteAnims = {
@@ -1372,10 +1372,28 @@ DhEmoteOff = function()
 	end
 end
 
+-- Falling (the bot glides off a ledge) or climbing (it brushes a truss) makes the game's animate script swap the emote
+-- for its fall or climb animation, and Humanoid:PlayEmote fails for as long as the state lasts (measured on two bots:
+-- Climbing, then Freefall for 0.9 s, and the emote stayed away). While a catalog emote is kept, those two states are
+-- switched off on the bot's humanoid; this gives them back.
+DhEmoteUnlock = function()
+	local locked = DhEmote.locked
+
+	DhEmote.locked = nil
+
+	if locked and locked.Parent then
+		pcall(function()
+			locked:SetStateEnabled(Enum.HumanoidStateType.Freefall, true)
+			locked:SetStateEnabled(Enum.HumanoidStateType.Climbing, true)
+		end)
+	end
+end
+
 -- Any other command ends the emote (like it ends the follow mode); the emote command and ss start it again.
 DhEmoteStop = function()
 	DhEmote.keep = false
 	DhEmoteOff()
+	DhEmoteUnlock()
 end
 
 -- Makes `entry` the emote and keeps the bot on it.
@@ -1410,10 +1428,9 @@ DhFollowEmoteOn = function(humanoid)
 		return
 	end
 
-	-- After three failures in a row it waits five seconds and tries again: the failure may have been a respawn that
-	-- was still loading.
+	-- After three failures in a row it waits two seconds and tries again.
 	if DhEmote.failures >= 3 then
-		if os.clock() - DhEmote.failedAt < 5 then
+		if os.clock() - DhEmote.failedAt < 2 then
 			return
 		end
 
@@ -1436,12 +1453,19 @@ DhFollowEmoteOn = function(humanoid)
 			DhEmote.humanoid = humanoid
 			DhEmote.failures = 0
 		else
-			DhEmote.failures += 1
-			DhEmote.failedAt = os.clock()
+			-- Only a refusal while the humanoid stands counts. While it falls, climbs or gets up, the call is simply
+			-- made again at the next tick.
+			local state = humanoid.Parent and humanoid:GetState()
 
-			if DhEmote.failures == 3 and DhEmote.reported ~= tostring(current.id) then
-				DhEmote.reported = tostring(current.id)
-				BotReply("emote: " .. tostring(current.id) .. " does not play on " .. LocalPlayer.Name)
+			if state == Enum.HumanoidStateType.Running or state == Enum.HumanoidStateType.RunningNoPhysics
+				or state == Enum.HumanoidStateType.Landed or state == Enum.HumanoidStateType.None then
+				DhEmote.failures += 1
+				DhEmote.failedAt = os.clock()
+
+				if DhEmote.failures == 3 and DhEmote.reported ~= tostring(current.id) then
+					DhEmote.reported = tostring(current.id)
+					BotReply("emote: " .. tostring(current.id) .. " does not play on " .. LocalPlayer.Name)
+				end
 			end
 		end
 	end)
@@ -3577,6 +3601,16 @@ lib:AddConnection("Emote", RunService.Heartbeat:Connect(function()
 
 	if emote.current.kind ~= "emote" then
 		return
+	end
+
+	if emote.locked ~= humanoid then
+		DhEmoteUnlock()
+		emote.locked = humanoid
+
+		pcall(function()
+			humanoid:SetStateEnabled(Enum.HumanoidStateType.Freefall, false)
+			humanoid:SetStateEnabled(Enum.HumanoidStateType.Climbing, false)
+		end)
 	end
 
 	-- An animation picked with Floss! and the like, or Custom, has the last word over a catalog emote.
