@@ -124,6 +124,13 @@ local Dh = {
 	-- How quickly a following bot closes the gap to its place, per second. 7 matches the stand's BodyPosition spring
 	-- (P 3500, D 500 settles like a 1/7 s lag).
 	Smoothing = tonumber(getgenv().Configuration.FollowSmoothing) or 7,
+	-- Seconds a following bot aims ahead of a moving person. A bot that closes 7 parts in 7 of the gap each second
+	-- trails by 1/7 s of the person's movement; aiming that far ahead cancels it (measured trail before: 0.14 s).
+	-- nil is filled in below with 1 / Smoothing; 0 switches the lead off.
+	Lead = tonumber(getgenv().Configuration.FollowLead),
+	-- The bar writes the owner's real position into dahood_bus/owner_pose.txt while a bot follows; with this on the
+	-- bots read it instead of waiting for Roblox to replicate the owner to them (measured: 0.36 s late).
+	Pose = getgenv().Configuration.FollowPose ~= false,
 	-- The original Real Time loop fired the Block remote twice on every frame. With five clients that flooded the
 	-- server's queue for the busiest bots (a "Data Ping" of 130 s was measured). Now one pair per BlockInterval
 	-- seconds at most; 0 brings back the original every-frame behaviour.
@@ -137,6 +144,12 @@ local Dh = {
 
 if Dh.FollowEmote == nil then
 	Dh.FollowEmote = 131108940793568
+end
+
+if Dh.Lead == nil then
+	Dh.Lead = 1 / math.max(Dh.Smoothing, 0.5)
+else
+	Dh.Lead = math.max(Dh.Lead, 0)
 end
 
 local protectgui_ = protectgui or syn and syn.protect_gui or function()
@@ -736,6 +749,9 @@ DahoodBus = (function(botKind)
 		return data
 	end
 
+	-- Small switches this bot shows the bar through its status file (f.pose: "write my owner position file").
+	local flags = {}
+
 	local function writeStatus()
 		-- A copy that was replaced or has exited must not rewrite the status file.
 		if genv[tokenKey] ~= token then
@@ -754,7 +770,8 @@ DahoodBus = (function(botKind)
 				owner = ownerKey(),
 				t = os.time(),
 				n = replyCount,
-				msgs = replies
+				msgs = replies,
+				f = flags
 			}))
 		end)
 	end
@@ -858,6 +875,17 @@ DahoodBus = (function(botKind)
 		end
 
 		return #name > 1 and string.sub(name, -1) == "!" and typed == string.sub(name, 1, -2)
+	end
+
+	-- Sets one of the switches above; the status file is rewritten at once when the value changes.
+	function bus.Flag(key, value)
+		if flags[key] ~= value then
+			flags[key] = value
+
+			if started then
+				writeStatus()
+			end
+		end
 	end
 
 	-- True while this copy of the bot is the newest one (a re-execution or the exit command replaces the token).
@@ -1032,15 +1060,92 @@ task.spawn(function()
 	end
 end)
 
+-- The owner's real position, read from the file the bar writes (see Dh.Pose). Roblox shows the owner to a bot about
+-- 0.36 s late (timestamps compared across five clients on one computer); the file, written on the owner's client
+-- about 30 times a second while a bot follows, is a few milliseconds old. Returns the position carried forward by the
+-- age of the sample, the look direction and the flat velocity; nil when the file is missing, not the owner's or older
+-- than 0.4 s, and the caller then falls back to the character Roblox replicates.
+-- File format, one line: <owner name in lower case>|<unix milliseconds>|x|y|z|lookX|lookZ|E
+DhPose = { path = "dahood_bus/owner_pose.txt", readAt = 0, stamp = 0, position = nil, look = nil, velocity = Vector3.zero }
+
+DhOwnerPose = function()
+	local pose = DhPose
+
+	if not Dh.Pose or typeof(readfile) ~= "function" then
+		return nil
+	end
+
+	local clock = os.clock()
+
+	-- The file changes 30 times a second; looking at it more often than every 12 ms gains nothing.
+	if clock - pose.readAt >= 0.012 then
+		pose.readAt = clock
+
+		local ok, text = pcall(readfile, pose.path)
+		local name, stamp, x, y, z, lookX, lookZ
+
+		if ok and type(text) == "string" then
+			name, stamp, x, y, z, lookX, lookZ = string.match(text, "^([^|]+)|(%d+)|(%-?[%d%.]+)|(%-?[%d%.]+)|(%-?[%d%.]+)|(%-?[%d%.]+)|(%-?[%d%.]+)|E")
+		end
+
+		stamp, x, y, z, lookX, lookZ = tonumber(stamp), tonumber(x), tonumber(y), tonumber(z), tonumber(lookX), tonumber(lookZ)
+
+		-- A half-written file does not match the pattern and is skipped; the next read gets the next sample.
+		if name and stamp and x and y and z and lookX and lookZ and name == string.lower(tostring(getgenv().Owner))
+			and stamp > pose.stamp and math.abs(x) < 1e6 and math.abs(y) < 1e6 and math.abs(z) < 1e6 then
+			local position = Vector3.new(x, y, z)
+
+			if pose.position and pose.stamp > 0 then
+				local dt = (stamp - pose.stamp) / 1000
+
+				if dt >= 0.004 and dt <= 0.3 then
+					local flat = Vector3.new(position.X - pose.position.X, 0, position.Z - pose.position.Z) / dt
+
+					-- A jump of the owner (a teleport) is no speed to aim ahead with.
+					if flat.Magnitude > 200 then
+						flat = Vector3.zero
+					end
+
+					pose.velocity = pose.velocity:Lerp(flat, 1 - math.exp(-dt / 0.05))
+				else
+					pose.velocity = Vector3.zero
+				end
+			end
+
+			pose.position = position
+			pose.look = Vector3.new(lookX, 0, lookZ)
+			pose.stamp = stamp
+		end
+	end
+
+	if not pose.position then
+		return nil
+	end
+
+	local age = (DateTime.now().UnixTimestampMillis - pose.stamp) / 1000
+
+	if age > 0.4 or age < -0.3 then
+		return nil
+	end
+
+	return pose.position + pose.velocity * math.max(age, 0), pose.look, pose.velocity
+end
+
 -- Where this bot stands behind `center` (a player). Nobody stands in front: the bots take rows behind the person,
 -- Dh.Columns side by side (two by default), every further row Dh.Spacing studs behind the one before. With four
 -- bots that is two at the back left and right, and two more behind those. The bot looks the way the person looks.
--- Only the person's heading is used, never their tilt.
-DhSlotCFrame = function(center)
-	local root = center and center.Character and center.Character:FindFirstChild("HumanoidRootPart")
+-- Only the person's heading is used, never their tilt. position and look replace the character's own when given
+-- (the owner's real position from DhOwnerPose).
+DhSlotCFrame = function(center, position, look)
+	if not position then
+		local root = center and center.Character and center.Character:FindFirstChild("HumanoidRootPart")
 
-	if not root then
-		return nil
+		if not root then
+			return nil
+		end
+
+		position = root.Position
+		look = root.CFrame.LookVector
 	end
 
 	local index = 0
@@ -1061,11 +1166,23 @@ DhSlotCFrame = function(center)
 	local inRow = math.min(columns, count - row * columns)
 	local side = (column - (inRow - 1) / 2) * Dh.Spacing
 	local back = Dh.Radius + row * Dh.Spacing
-	local look = root.CFrame.LookVector
 	local yaw = math.atan2(-look.X, -look.Z)
-	local frame = CFrame.new(root.Position) * CFrame.Angles(0, yaw, 0)
+	local frame = CFrame.new(position) * CFrame.Angles(0, yaw, 0)
 
 	return CFrame.new((frame * CFrame.new(side, 0, back)).Position) * CFrame.Angles(0, yaw, 0)
+end
+
+-- The place behind `person`. The owner's comes from the pose file while it is fresh.
+DhSlotFor = function(person)
+	if person == u66 then
+		local position, look = DhOwnerPose()
+
+		if position then
+			return DhSlotCFrame(person, position, look)
+		end
+	end
+
+	return DhSlotCFrame(person)
 end
 
 -- Follow mode (the ss command): the bots stand on the ring around the owner, or around the player named, and walk
@@ -1171,6 +1288,7 @@ DhFollowStop = function()
 	DhFollow.lastPos = nil
 	DhFollowEmoteOff()
 	DhFollowWalkEnd()
+	DahoodBus.Flag("pose", nil)
 end
 
 -- Finds a player by the start of their name or display name (an exact name wins). Never this bot.
@@ -1868,7 +1986,7 @@ Summon = function(i)
 
 			-- Own place behind the person, found again on every pass (the person may move while the bot is busy
 			-- reloading or buying).
-			local slot = DhSlotCFrame(owner)
+			local slot = DhSlotFor(owner)
 			local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
 
 			if slot and root then
@@ -1939,7 +2057,7 @@ Create(VoidingPrefix, function()
 	end
 end)
 
--- ss: the bots spread on a ring around the owner, or around the player named, and walk with them.
+-- ss: the bots take their rows behind the owner, or behind the player named, and walk with them.
 CreateThings(Dh.SpreadPrefix, function(p_args)
 	Stop()
 
@@ -1974,6 +2092,9 @@ CreateThings(Dh.SpreadPrefix, function(p_args)
 	DhFollow.idleSince = nil
 	DhFollow.moving = true
 	DhFollow.on = true
+
+	-- Tells the bar to write the owner's position file (the bar looks at this flag in the status file).
+	DahoodBus.Flag("pose", true)
 end, false, true)
 Create("Exit!", function()
 	DhExit()
@@ -3171,11 +3292,31 @@ lib:AddConnection("Follow", RunService.Heartbeat:Connect(function(dt)
 	local person = follow.who or u66
 	local personRoot = person and person.Character and person.Character:FindFirstChild("HumanoidRootPart")
 	local character = LocalPlayer.Character
-	local root = character:FindFirstChild("HumanoidRootPart")
-	local humanoid = character:FindFirstChildOfClass("Humanoid")
-	local slot = DhSlotCFrame(person)
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
 
-	if not (personRoot and root and humanoid and slot) then
+	-- The owner's real position from the pose file while it is fresh (and the speed to aim ahead with), Roblox's copy
+	-- of the person otherwise.
+	local slot, lead, poseVelocity
+
+	if person == u66 then
+		local position, look, velocity = DhOwnerPose()
+
+		if position then
+			slot = DhSlotCFrame(person, position, look)
+			poseVelocity = velocity
+			lead = velocity * Dh.Lead
+
+			-- However fast the owner goes, never aim further ahead than the first row's distance.
+			if lead.Magnitude > Dh.Radius then
+				lead = lead.Unit * Dh.Radius
+			end
+		end
+	end
+
+	slot = slot or DhSlotCFrame(person)
+
+	if not (root and humanoid and slot) then
 		return
 	end
 
@@ -3188,7 +3329,7 @@ lib:AddConnection("Follow", RunService.Heartbeat:Connect(function(dt)
 	-- (stairs, a roof, a jump) is followed.
 	local rootPosition = root.Position
 	local height = math.abs(slot.Position.Y - rootPosition.Y) < 4 and rootPosition.Y or slot.Position.Y
-	local target = Vector3.new(slot.Position.X, height, slot.Position.Z)
+	local target = Vector3.new(slot.Position.X, height, slot.Position.Z) + (lead or Vector3.zero)
 	local offset = target - rootPosition
 	local flat = Vector3.new(offset.X, 0, offset.Z).Magnitude
 	local now = os.clock()
@@ -3211,8 +3352,14 @@ lib:AddConnection("Follow", RunService.Heartbeat:Connect(function(dt)
 	follow.glide += (glide - follow.glide) * math.min(1, dt * 10)
 	DhFollowWalk(humanoid, follow.glide, now)
 
-	-- Is the person walking? Looked at over 0.3 seconds, flat on the ground.
-	if not follow.lastPos then
+	-- Is the person walking? The pose file gives the speed at once; without it the person's character is looked at over
+	-- 0.3 seconds, flat on the ground.
+	if poseVelocity then
+		follow.moving = poseVelocity.Magnitude > 0.8
+		follow.lastPos = nil
+	elseif not personRoot then
+		follow.lastPos = nil
+	elseif not follow.lastPos then
 		follow.lastPos = personRoot.Position
 		follow.lastAt = now
 	elseif now - follow.lastAt >= 0.3 then
