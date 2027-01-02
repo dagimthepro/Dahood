@@ -36,6 +36,10 @@ The finished command lists for the sniper and the stand. The two big tables are 
 - Two offenders or more: they wait in a queue in the order they showed up and the bots work through it, so the second is not dropped. An offender that is already waiting is not added twice: a new hit renews the job's 45 s and a kill upgrades it to a stomp job. A job that is not finished after 45 s is dropped. While another command has the bots (a loop, a stomp, buying, reloading) the queue waits.
 - A bot that is knocked out or grabbed while the sentry is on resets its character right away. When the queue is empty the bots go back into the void, or back to their places when they are following you.
 
+## Codes (no command)
+
+- At start the bots read the codes on the board near the bank and redeem them, 5 s apart, and they look at the board again every minute for new ones. The sniper does this first and then goes through the script's remote code list. The stand does it as well. The stand's `code` command still redeems the remote list.
+
 ## Sniper commands (68 rows)
 
 ### Summon

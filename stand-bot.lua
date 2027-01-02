@@ -305,6 +305,7 @@ DhCodesLook = function(stillWanted)
 
 		local sent = DhRedeemBoardCodes(stillWanted)
 
+		-- DhCodesReport is optional: the sniper sets it to tell the bar what was sent, the stand has none.
 		if #sent > 0 and DhCodesReport then
 			DhCodesReport(sent)
 		end
