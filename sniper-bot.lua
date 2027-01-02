@@ -4615,6 +4615,222 @@ lib:AddConnection("PlayerAdded", Players.PlayerAdded:Connect(function(player)
 
 	Check(player)
 end))
+-- Codes on the board near the bank -------------------------------------------------------------------------------------
+-- The update board is a SurfaceGui on a Part under Workspace.Ignored.UpdateList. Its ScrollingFrame holds TextLabels:
+-- headers (BIG CHANGES, RANKED, OTHER, CODES) and entries named "Line", for a code "- BUILD! ($500K DHC)". Measured
+-- in the live game on 2027-01-01: LayoutOrder is the reading order, the entries of a section follow its header, three
+-- more headers sit at LayoutOrder 1000 with Visible false, and streaming is off, so the board is there wherever the bot
+-- stands. Redeeming a code that was already redeemed gives no cash and no message (measured with PAW), so a repeat does
+-- no harm. Everything that depends on the board's layout is in DhBoardLayout and the next two functions.
+
+DhCodesActive = function()
+	return Dh.Active
+end
+
+DhCodesRemote = function()
+	return MainEvent
+end
+
+DhCodesReport = function(sent)
+	DhLeadReply("codes from the board sent: " .. table.concat(sent, ", "))
+end
+DhBoardLayout = { Folder = "Ignored", Board = "UpdateList", Header = "codes", Line = "Line" }
+
+-- Pure: labels is a list of { name, order, y, text, visible } taken from the board's TextLabels. Returns the codes in
+-- the order they are printed: the visible entries under the CODES header whose text, after the dash, is one word with
+-- an optional bracket behind it ("BUILD! ($500K DHC)" gives BUILD!).
+DhParseBoardCodes = function(labels)
+	local sorted = {}
+
+	for _, label in ipairs(labels) do
+		table.insert(sorted, label)
+	end
+
+	table.sort(sorted, function(a, b)
+		if a.order ~= b.order then
+			return a.order < b.order
+		end
+
+		return (a.y or 0) < (b.y or 0)
+	end)
+
+	local codes, seen, inCodes = {}, {}, false
+
+	for _, label in ipairs(sorted) do
+		if label.visible ~= false and type(label.text) == "string" then
+			local text = label.text:gsub("<[^>]*>", ""):gsub("^%s+", ""):gsub("%s+$", "")
+
+			if label.name == DhBoardLayout.Line then
+				if inCodes then
+					local body = text:gsub("^%-+%s*", "")
+					local code = body:match("^(%S+)%s*$") or body:match("^(%S+)%s*%b()%s*$")
+
+					if code and #code >= 2 and #code <= 40 and not code:find("[()]") and not seen[code] then
+						seen[code] = true
+						table.insert(codes, code)
+					end
+				end
+			else
+				inCodes = string.lower(label.name) == DhBoardLayout.Header or string.lower(text) == DhBoardLayout.Header
+			end
+		end
+	end
+
+	return codes
+end
+
+-- The board's TextLabels as plain tables, or nil while the board is not there.
+DhReadBoardLabels = function()
+	local folder = workspace:FindFirstChild(DhBoardLayout.Folder)
+	local board = folder and folder:FindFirstChild(DhBoardLayout.Board)
+
+	if not board then
+		return nil
+	end
+
+	for _, part in ipairs(board:GetChildren()) do
+		local gui = part:FindFirstChildOfClass("SurfaceGui")
+		local frame = gui and gui:FindFirstChildOfClass("ScrollingFrame")
+
+		if frame then
+			local labels = {}
+
+			for _, child in ipairs(frame:GetChildren()) do
+				if child:IsA("TextLabel") then
+					table.insert(labels, {
+						name = child.Name,
+						order = child.LayoutOrder,
+						y = child.AbsolutePosition.Y,
+						text = child.Text,
+						visible = child.Visible
+					})
+				end
+			end
+
+			return labels
+		end
+	end
+
+	return nil
+end
+
+-- One EnterPromoCode every 5 seconds from this client, whoever asks: the board's codes and the remote list share it,
+-- so the spacing stays what the remote list always had. Returns true once the code was sent.
+DhPromoBusy = false
+
+DhPromoFire = function(code, stillWanted)
+	stillWanted = stillWanted or DhCodesActive
+
+	while DhPromoBusy do
+		if not stillWanted() then
+			return false
+		end
+
+		task.wait(0.25)
+	end
+
+	local remote = DhCodesRemote()
+
+	if not stillWanted() or not remote then
+		return false
+	end
+
+	DhPromoBusy = true
+	remote:FireServer("EnterPromoCode", code)
+	task.wait(5)
+	DhPromoBusy = false
+
+	return true
+end
+
+-- The codes already sent from this Roblox session (kept in getgenv, so running the script again does not repeat them).
+DhCodesTried = getgenv().DahoodCodesTried
+
+if type(DhCodesTried) ~= "table" then
+	DhCodesTried = {}
+	getgenv().DahoodCodesTried = DhCodesTried
+end
+
+-- Sends every code on the board that was not sent before and returns the list of the codes sent.
+DhRedeemBoardCodes = function(stillWanted)
+	local sent = {}
+	local labels = DhReadBoardLabels()
+
+	if not labels then
+		return sent
+	end
+
+	for _, code in ipairs(DhParseBoardCodes(labels)) do
+		if not DhCodesTried[code] then
+			DhCodesTried[code] = true
+
+			if DhPromoFire(code, stillWanted) then
+				table.insert(sent, code)
+			else
+				DhCodesTried[code] = nil
+
+				break
+			end
+		end
+	end
+
+	return sent
+end
+
+-- One look at the board: wait (up to 30 s) for the player's data, send what is new, tell the bar what was sent.
+DhCodesLook = function(stillWanted)
+	stillWanted = stillWanted or DhCodesActive
+
+	local ok, err = pcall(function()
+		local player = game:GetService("Players").LocalPlayer
+		local waited = 0
+
+		while stillWanted() and not player:FindFirstChild("DataFolder") and waited < 30 do
+			task.wait(0.5)
+			waited = waited + 0.5
+		end
+
+		if not stillWanted() or not player:FindFirstChild("DataFolder") then
+			return
+		end
+
+		local sent = DhRedeemBoardCodes(stillWanted)
+
+		if #sent > 0 and DhCodesReport then
+			DhCodesReport(sent)
+		end
+	end)
+
+	if not ok then
+		warn("[Dahood] board codes: " .. tostring(err))
+	end
+end
+
+-- Looks again every minute (the first time after delay seconds), so a code that is put on the board while the bot is
+-- online is sent too. A later run of the script takes over and this loop ends.
+DhWatchBoardCodes = function(delay)
+	local token = {}
+	getgenv().DahoodCodesToken = token
+
+	local function stillWanted()
+		return getgenv().DahoodCodesToken == token and DhCodesActive()
+	end
+
+	task.wait(delay)
+
+	while stillWanted() do
+		DhCodesLook(stillWanted)
+
+		for _ = 1, 60 do
+			if not stillWanted() then
+				break
+			end
+
+			task.wait(1)
+		end
+	end
+end
+
 -- The startup webhook post and the remote kill-switch poll were removed here (see CHANGES.md).
 task.spawn(function()
 	TextChatService.ChatWindowConfiguration.Enabled = true
@@ -4639,13 +4855,16 @@ task.spawn(function()
 	UserSettings():GetService("UserGameSettings").MasterVolume = 0
 	settings().Rendering.QualityLevel = 1
 
+	-- The codes on the board go first, then the remote list below. Both go through DhPromoFire, 5 seconds apart.
+	task.spawn(DhWatchBoardCodes, 60)
+	DhCodesLook()
+
 	for _, v in pairs(lib3) do
 		if not Dh.Active then
 			break
 		end
 
-		MainEvent:FireServer("EnterPromoCode", v)
-		task.wait(5)
+		DhPromoFire(v)
 	end
 end)
 
