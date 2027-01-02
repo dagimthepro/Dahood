@@ -3848,7 +3848,8 @@ DhSentryAct = function()
 	end
 
 	local offender = job.player
-	local character = offender.Parent == Players and offender.Character
+	-- Players is a CloneRef here, so "offender.Parent == Players" is never true: a player that left has no parent.
+	local character = offender.Parent ~= nil and offender.Character
 	local root = character and character:FindFirstChild("HumanoidRootPart")
 	local torso = character and character:FindFirstChild("UpperTorso")
 
