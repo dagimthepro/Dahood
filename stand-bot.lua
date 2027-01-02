@@ -24,6 +24,110 @@ local function geniter(f, s, c)
 	end
 end
 
+-- Exit support (the exit command). Every wait of this script goes through the wrappers below. Once DahoodExit.done is
+-- set, a thread that reaches one of them parks for good and nothing new is started, so the loops that were running stop
+-- at their next wait. Hooks that stay installed in the game use DahoodRealTask, which is never switched off.
+local DahoodExit = { done = false, exiting = false }
+local DahoodRealTask = task
+local task, wait, spawn = (function()
+	local realTask = task
+	local realWait = wait or realTask.wait
+	local realSpawn = spawn or realTask.spawn
+	local wrapped = setmetatable({}, { __index = realTask })
+
+	local function park()
+		while true do
+			coroutine.yield()
+		end
+	end
+
+	wrapped.wait = function(...)
+		if DahoodExit.done then
+			park()
+		end
+
+		local elapsed, total = realTask.wait(...)
+
+		if DahoodExit.done then
+			park()
+		end
+
+		return elapsed, total
+	end
+	wrapped.spawn = function(fn, ...)
+		if DahoodExit.done then
+			return nil
+		end
+
+		return realTask.spawn(fn, ...)
+	end
+	wrapped.defer = function(fn, ...)
+		if DahoodExit.done then
+			return nil
+		end
+
+		return realTask.defer(fn, ...)
+	end
+	wrapped.delay = function(seconds, fn, ...)
+		local args = table.pack(...)
+
+		return realTask.delay(seconds, function()
+			if not DahoodExit.done then
+				fn(table.unpack(args, 1, args.n))
+			end
+		end)
+	end
+
+	return wrapped, function(...)
+		if DahoodExit.done then
+			park()
+		end
+
+		local elapsed, total = realWait(...)
+
+		if DahoodExit.done then
+			park()
+		end
+
+		return elapsed, total
+	end, function(fn, ...)
+		if DahoodExit.done then
+			return nil
+		end
+
+		return realSpawn(fn, ...)
+	end
+end)()
+
+-- Values this script changes on the client are recorded once (the sniper bot uses the same record), so the exit
+-- command can put them back.
+pcall(function()
+	if type(getgenv().DahoodOriginals) ~= "table" then
+		getgenv().DahoodOriginals = { FallenPartsDestroyHeight = workspace.FallenPartsDestroyHeight, FFlags = {} }
+	end
+
+	local originals = getgenv().DahoodOriginals
+
+	if originals.ClientAnimations == nil then
+		local folder = game:GetService("ReplicatedStorage"):FindFirstChild("ClientAnimations")
+
+		if folder then
+			originals.ClientAnimations = {}
+
+			for _, animationName in ipairs({ "SmallGunAim", "SmallGunShot", "SmallGunAimShot", "Block" }) do
+				local animation = folder:FindFirstChild(animationName)
+
+				if animation then
+					originals.ClientAnimations[animationName] = animation.AnimationId
+				end
+			end
+
+			originals.MasterVolume = UserSettings():GetService("UserGameSettings").MasterVolume
+			originals.QualityLevel = settings().Rendering.QualityLevel
+		end
+	end
+end)
+
 local _
 local state = 1
 local Fps, Msg, CrewID, Attack, TPMode, GunMode, FlyMode, Position, StandLeaveServerAfterOwnerLeft, AuraRange
@@ -133,6 +237,11 @@ do
 					end
 
 					local function writeStatus()
+						-- A copy that was replaced or has exited must not rewrite the status file.
+						if genv[tokenKey] ~= token then
+							return
+						end
+
 						pcall(function()
 							if not isfolder(DIR) then
 								makefolder(DIR)
@@ -296,10 +405,177 @@ do
 						return names
 					end
 
+					-- Ends this bot's poll loop and removes its status file, so the bar stops counting it. Yields briefly, so call it
+					-- from its own thread.
+					function bus.Quit()
+						if genv[tokenKey] == token then
+							genv[tokenKey] = nil
+						end
+
+						task.wait(0.4)
+
+						pcall(function()
+							if isfile(botFile) then
+								delfile(botFile)
+							end
+						end)
+					end
+
+					-- The command list this bot publishes for the bar (autofill and help): dahood_bus/cmds_<kind>.json.
+					-- Every registration calls bus.Note. The registrations run one after the other while the script starts,
+					-- so the file is written once no new command has been noted for a moment.
+					local catalog = {}
+					local catalogSeen = {}
+					local publishDue = 0
+					local publishing = false
+
+					local function publishCatalog()
+						pcall(function()
+							if not isfolder(DIR) then
+								makefolder(DIR)
+							end
+
+							writefile(DIR .. "/cmds_" .. botKind .. ".json", HttpService:JSONEncode({
+								v = 1,
+								kind = botKind,
+								t = os.time(),
+								cmds = catalog
+							}))
+						end)
+					end
+
+					-- commandType: "basic" (no arguments), "target" (player names) or "args" (anything else).
+					-- takesPlayer marks an "args" command that also accepts a player name.
+					function bus.Note(commandType, name, takesPlayer)
+						local key = commandType .. ":" .. string.lower(name)
+
+						if catalogSeen[key] then
+							return
+						end
+
+						catalogSeen[key] = true
+						table.insert(catalog, { n = name, k = commandType, p = (commandType == "target" or takesPlayer == true) or nil })
+						publishDue = os.clock() + 1.5
+
+						if not publishing then
+							publishing = true
+
+							task.spawn(function()
+								while os.clock() < publishDue do
+									task.wait(0.25)
+								end
+
+								publishing = false
+
+								if genv[tokenKey] == token then
+									publishCatalog()
+								end
+							end)
+						end
+					end
+
+					function bus.PublishCatalog()
+						publishCatalog()
+					end
+
 					return bus
 				end)("stand")
 
 				BotReply = DahoodBus.Reply
+
+				-- The exit command: the stand stops what it is doing, gives back what this script changed on the client and stops
+				-- listening. The record in getgenv().DahoodOriginals (made at the top of this file) says what to give back.
+				-- Threads that were running keep their place until their next wait, where they park (see the top of the file).
+				DahoodStandExit = function()
+					if DahoodExit.exiting then
+						return
+					end
+
+					DahoodExit.exiting = true
+					BotReply("exit: " .. game:GetService("Players").LocalPlayer.Name .. " leaves the script")
+
+					DahoodRealTask.spawn(function()
+						-- The bar reads bot replies from the status file every 0.4 seconds.
+						DahoodRealTask.wait(0.8)
+
+						pcall(Stop)
+						pcall(StopAudio)
+
+						-- Everything the script connected: the same list an earlier run of this script disconnects when it starts again.
+						for _, old in pairs(getgenv().GlobalConnection or {}) do
+							pcall(function()
+								if old.Disconnect then
+									old:Disconnect()
+								end
+							end)
+						end
+
+						pcall(function()
+							table.clear(getgenv().GlobalConnection)
+						end)
+						-- The CFrame hook stays in the game; with this switch off it passes every read through.
+						pcall(function()
+							getgenv().Csync[2] = false
+						end)
+
+						local originals = getgenv().DahoodOriginals
+
+						if type(originals) == "table" then
+							pcall(function()
+								local height = originals.FallenPartsDestroyHeight
+
+								-- Recorded after an older copy of this script had already run: NaN. The game's own value is -500.
+								if type(height) ~= "number" or height ~= height then
+									height = -500
+								end
+
+								workspace.FallenPartsDestroyHeight = height
+							end)
+							pcall(function()
+								if originals.Fpscap and setfpscap then
+									setfpscap(originals.Fpscap)
+								end
+							end)
+							pcall(function()
+								for flag, value in pairs(originals.FFlags or {}) do
+									setfflag(flag, value)
+								end
+							end)
+							pcall(function()
+								if originals.MasterVolume then
+									UserSettings():GetService("UserGameSettings").MasterVolume = originals.MasterVolume
+								end
+
+								if originals.QualityLevel then
+									settings().Rendering.QualityLevel = originals.QualityLevel
+								end
+							end)
+							pcall(function()
+								for animationName, animationId in pairs(originals.ClientAnimations or {}) do
+									game:GetService("ReplicatedStorage").ClientAnimations[animationName].AnimationId = animationId
+								end
+							end)
+
+							getgenv().DahoodOriginals = nil
+						end
+
+						pcall(function()
+							game:GetService("RunService"):Set3dRenderingEnabled(true)
+						end)
+						pcall(function()
+							game:GetService("CoreGui"):FindFirstChild("Skibidi"):Destroy()
+						end)
+						pcall(function()
+							workspace:FindFirstChild("Float"):Destroy()
+						end)
+
+						-- Ends the command poll and removes the status file, so the bar stops counting this bot.
+						DahoodBus.Quit()
+
+						-- From here every wait of this script parks its thread.
+						DahoodExit.done = true
+					end)
+				end
 
 				-- The owner's /e commands (q, q1, w, msg ...) used to arrive as the owner's own chat messages. They come from the bar now.
 				BusChatted = {}
@@ -366,6 +642,10 @@ do
 					state = 7
 				end
 			elseif state == 6 then
+				if getfpscap and type(getgenv().DahoodOriginals) == "table" and getgenv().DahoodOriginals.Fpscap == nil then
+					getgenv().DahoodOriginals.Fpscap = getfpscap()
+				end
+
 				setfpscap(Fps)
 				state = 7
 			end
@@ -416,6 +696,10 @@ do
 			end
 		elseif state <= 12 then
 			if state == 10 then
+				if getfpscap and type(getgenv().DahoodOriginals) == "table" and getgenv().DahoodOriginals.Fpscap == nil then
+					getgenv().DahoodOriginals.Fpscap = getfpscap()
+				end
+
 				setfpscap(Fps)
 				state = 11
 			elseif state == 11 then
@@ -1463,7 +1747,7 @@ do
 								if game:GetService("Players").LocalPlayer.Character:FindFirstChild("HumanoidRootPart") then
 									if game:GetService("Players").LocalPlayer.Character:FindFirstChild("Humanoid") then
 										if game:GetService("Players").LocalPlayer.Character.Humanoid.Health > 0 then
-											task.spawn(function()
+											DahoodRealTask.spawn(function()
 												game:GetService("RunService").RenderStepped:wait()
 												getgenv().Csync[2] = false
 											end)
@@ -1872,6 +2156,8 @@ do
 
 					-- The hidden chat handshake (SendPacket) was removed here; stands now find each other through the bus.
 					Create = function(p72, p73, p74)
+						DahoodBus.Note("basic", p73)
+
 						local v344 = p74 or function()
 						end
 
@@ -1883,6 +2169,8 @@ do
 						})
 					end
 					CreateTargetAbility = function(p75, p76, p77)
+						DahoodBus.Note("target", p76)
+
 						local v345 = p77 or function()
 						end
 
@@ -1902,6 +2190,8 @@ do
 						end
 					end
 					CreateThings = function(p83, p84, p85)
+						DahoodBus.Note("args", p84)
+
 						local v346 = p85 or function()
 						end
 
@@ -1913,6 +2203,7 @@ do
 						})
 					end
 					CreatePosition = function(p86, p87, p88, p89)
+						DahoodBus.Note("args", p86, true)
 						t26[p86:lower()] = CFrame.new(p87, p88, p89)
 					end
 					CreatePosition("Right", 2, 2, 2.5)
@@ -4607,6 +4898,9 @@ do
 					end)
 					Create(false, "Heal!", function()
 						Heal()
+					end)
+					Create(false, "Exit!", function()
+						DahoodStandExit()
 					end)
 					Create(false, "Stop!", function()
 						Stop()
@@ -8461,7 +8755,7 @@ do
 								if game:GetService("Players").LocalPlayer.Character:FindFirstChild("HumanoidRootPart") then
 									if game:GetService("Players").LocalPlayer.Character:FindFirstChild("Humanoid") then
 										if game:GetService("Players").LocalPlayer.Character.Humanoid.Health > 0 then
-											task.spawn(function()
+											DahoodRealTask.spawn(function()
 												game:GetService("RunService").RenderStepped:wait()
 												getgenv().Csync[2] = false
 											end)
@@ -8870,6 +9164,8 @@ do
 
 					-- The hidden chat handshake (SendPacket) was removed here; stands now find each other through the bus.
 					Create = function(p260, p261, p262)
+						DahoodBus.Note("basic", p261)
+
 						local v933 = p262 or function()
 						end
 
@@ -8881,6 +9177,8 @@ do
 						})
 					end
 					CreateTargetAbility = function(p263, p264, p265)
+						DahoodBus.Note("target", p264)
+
 						local v934 = p265 or function()
 						end
 
@@ -8900,6 +9198,8 @@ do
 						end
 					end
 					CreateThings = function(p271, p272, p273)
+						DahoodBus.Note("args", p272)
+
 						local v935 = p273 or function()
 						end
 
@@ -8911,6 +9211,7 @@ do
 						})
 					end
 					CreatePosition = function(p274, p275, p276, p277)
+						DahoodBus.Note("args", p274, true)
 						t68[p274:lower()] = CFrame.new(p275, p276, p277)
 					end
 					CreatePosition("Right", 2, 2, 2.5)
@@ -11605,6 +11906,9 @@ do
 					end)
 					Create(false, "Heal!", function()
 						Heal()
+					end)
+					Create(false, "Exit!", function()
+						DahoodStandExit()
 					end)
 					Create(false, "Stop!", function()
 						Stop()
