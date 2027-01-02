@@ -498,8 +498,20 @@ do
 						-- The bar reads bot replies from the status file every 0.4 seconds.
 						DahoodRealTask.wait(0.8)
 
+						-- A stand that was vanished hides far away from the map: it respawns instead of staying there.
+						local wasVanished = false
+
+						pcall(function()
+							wasVanished = IsConnectionRunning("Vanish") ~= nil
+						end)
 						pcall(Stop)
 						pcall(StopAudio)
+
+						if wasVanished then
+							pcall(function()
+								game:GetService("Players").LocalPlayer.Character.Humanoid:ChangeState(Enum.HumanoidStateType.Dead)
+							end)
+						end
 
 						-- Everything the script connected: the same list an earlier run of this script disconnects when it starts again.
 						for _, old in pairs(getgenv().GlobalConnection or {}) do
@@ -567,6 +579,20 @@ do
 						end)
 						pcall(function()
 							workspace:FindFirstChild("Float"):Destroy()
+						end)
+						-- The small part the script welds to its character.
+						pcall(function()
+							local character = game:GetService("Players").LocalPlayer.Character
+
+							for _, child in ipairs(workspace:GetChildren()) do
+								if child.Name == "Core" and child:IsA("BasePart") then
+									local weld = child:FindFirstChildOfClass("Weld")
+
+									if weld and weld.Part1 and weld.Part1:IsDescendantOf(character) then
+										child:Destroy()
+									end
+								end
+							end
 						end)
 
 						-- Ends the command poll and removes the status file, so the bar stops counting this bot.
@@ -2454,6 +2480,11 @@ do
 							end
 
 							teleportTo(CFrame.new(root.Position))
+						end
+
+						-- Words the dispatcher above handles itself (they are not registered with Create): the teleport words and drop/throw.
+						for _, word in ipairs({ "tp", "to", "goto", "drop", "throw" }) do
+							DahoodBus.Note("args", word, true)
 						end
 
 						InsertOn(getgenv().GlobalConnection, DahoodBus.Listen(function(rawText)
@@ -9462,6 +9493,11 @@ do
 							end
 
 							teleportTo(CFrame.new(root.Position))
+						end
+
+						-- Words the dispatcher above handles itself (they are not registered with Create): the teleport words and drop/throw.
+						for _, word in ipairs({ "tp", "to", "goto", "drop", "throw" }) do
+							DahoodBus.Note("args", word, true)
 						end
 
 						InsertOn(getgenv().GlobalConnection, DahoodBus.Listen(function(rawText)
