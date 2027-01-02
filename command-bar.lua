@@ -52,7 +52,8 @@ local BAR_WIDTH = 460
 local BAR_HEIGHT = 40
 local BAR_TOP = 72
 local GAP = 6
-local MAX_ROWS = 10
+local MAX_ROWS = 12 -- rows in the list (pool size)
+local MAX_COMMAND_ROWS = 10
 local MAX_PLAYER_ROWS = 6
 local HEADER_HEIGHT = 26
 local COMMAND_ROW = 32
@@ -157,11 +158,11 @@ local SNIPER_DOCS = {
     { "rg", "Guns", "<gun names | all>", "Same as rgun." },
     { "r", "Guns", "<gun names | all>", "Same as rgun." },
     { "glist", "Guns", "", "List the guns." },
-    { "so", "Guns", "<number>", "Stomp height." },
-    { "rso", "Guns", "<number>", "Random stomp offset." },
-    { "pred", "Guns", "<number>", "Prediction." },
-    { "mult", "Guns", "<number>", "Multiplier." },
-    { "time", "Guns", "<seconds>", "Seconds before the bot goes to the void after a job." },
+    { "so", "Settings", "<number>", "Stomp height." },
+    { "rso", "Settings", "<number>", "Random stomp offset." },
+    { "pred", "Settings", "<number>", "Prediction." },
+    { "mult", "Settings", "<number>", "Multiplier." },
+    { "time", "Settings", "<seconds>", "Seconds before the bot goes to the void after a job." },
 
     { "bind", "Other", "", "Anti stomp on." },
     { "unbind", "Other", "", "Anti stomp off." },
@@ -313,6 +314,12 @@ local STAND_DOCS = {
 }
 
 local DOCS = { sniper = SNIPER_DOCS, stand = STAND_DOCS }
+
+-- Order of the groups in the help; groups not named here come before Other and Help.
+local CATEGORY_ORDER = {
+    "Summon", "Emotes", "Attack", "Aura", "Whitelist", "Sentry", "Guns", "Settings", "Attack modes", "Target",
+    "Masks and hover", "Teleport", "DHC", "Stand positions",
+}
 
 -- The commands that show first when little is typed.
 local PRIORITY = {
@@ -720,7 +727,7 @@ local helpScroll = make("ScrollingFrame", {
     ScrollingDirection = Enum.ScrollingDirection.Y,
     ZIndex = 9,
 }, helpFrame)
-make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }, helpScroll)
+make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4) }, helpScroll)
 make("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8) }, helpScroll)
 
 -- Connection bookkeeping so unload leaves nothing behind.
@@ -1001,17 +1008,42 @@ local function commandsFor(kind: string)
     end
 
     if catalog.present then
-        for _, published in catalog.cmds do
-            if type(published) == "table" and type(published.n) == "string" then
-                local shown = string.lower((string.gsub(published.n, "!+$", "")))
-                local entry = add(shown, docs.byLower[shown])
+        -- What the bot really has, by lower case name.
+        local published = {}
+        local publishedOrder = {}
 
-                if published.p then
-                    entry.takesPlayer = true
+        for _, item in catalog.cmds do
+            if type(item) == "table" and type(item.n) == "string" then
+                local shown = string.lower((string.gsub(item.n, "!+$", "")))
+                local info = published[shown]
+                if not info then
+                    info = { takesPlayer = false, takesArgs = false }
+                    published[shown] = info
+                    table.insert(publishedOrder, shown)
                 end
-                if published.k == "args" or published.k == "target" then
-                    entry.takesArgs = true
+                if item.p then
+                    info.takesPlayer = true
                 end
+                if item.k == "args" or item.k == "target" then
+                    info.takesArgs = true
+                end
+            end
+        end
+
+        -- The documented ones first, in the order of the texts, then whatever the bot has beyond them.
+        for _, doc in docs.list do
+            local info = published[doc.lower]
+            if info then
+                local entry = add(doc.name, doc)
+                entry.takesPlayer = entry.takesPlayer or info.takesPlayer
+                entry.takesArgs = entry.takesArgs or info.takesArgs
+            end
+        end
+        for _, name in publishedOrder do
+            if not seen[name] then
+                local entry = add(name, nil)
+                entry.takesPlayer = published[name].takesPlayer
+                entry.takesArgs = published[name].takesArgs
             end
         end
     else
@@ -1030,7 +1062,21 @@ local function commandsFor(kind: string)
     return cached
 end
 
--- Players that can be a target: everyone but this player and the bots, best text match first, then the closest.
+-- True when the letters of needle appear in haystack in that order (dth finds death).
+local function isSubsequence(needle: string, haystack: string): boolean
+    local position = 1
+    for index = 1, #needle do
+        local found = string.find(haystack, string.sub(needle, index, index), position, true)
+        if not found then
+            return false
+        end
+        position = found + 1
+    end
+    return true
+end
+
+-- Players that can be a target: everyone but this player and the bots. Best text match first (starts with it, then
+-- contains it, then has its letters in order), and among equal matches the closest to you.
 local function playerMatches(token: string)
     local wanted = string.lower(token)
     local me = Players.LocalPlayer
@@ -1045,13 +1091,15 @@ local function playerMatches(token: string)
             local matched = 0
 
             if wanted == "" then
-                rank = 3
+                rank = 1
             elseif string.sub(name, 1, #wanted) == wanted then
                 rank, matched = 1, #wanted
             elseif string.sub(display, 1, #wanted) == wanted then
                 rank, matched = 1, 0
             elseif string.find(name, wanted, 1, true) or string.find(display, wanted, 1, true) then
                 rank = 2
+            elseif isSubsequence(wanted, name) or isSubsequence(wanted, display) then
+                rank = 3
             end
 
             if rank then
@@ -1131,7 +1179,7 @@ local function buildSuggestions(text: string)
             end)
         end
 
-        for index = 1, math.min(#matches, MAX_ROWS) do
+        for index = 1, math.min(#matches, MAX_COMMAND_ROWS) do
             local entry = matches[index]
             local matchedLength = (string.sub(entry.lower, 1, #lowerWord) == lowerWord) and #lowerWord or 0
             local fill = entry.name .. ((entry.takesArgs or entry.takesPlayer) and " " or "")
@@ -1213,7 +1261,7 @@ local function buildSuggestions(text: string)
         end
 
         for _, name in choices do
-            if #list < MAX_ROWS and (token == "" or string.sub(string.lower(name), 1, #token) == token) then
+            if #list < MAX_COMMAND_ROWS and (token == "" or string.sub(string.lower(name), 1, #token) == token) then
                 table.insert(list, {
                     kind = "command",
                     fill = word .. " " .. name,
@@ -1480,7 +1528,7 @@ local function helpLine(order: number, richText: string, height: number?)
         Text = richText,
         RichText = true,
         Font = Enum.Font.Gotham,
-        TextSize = 12,
+        TextSize = 13,
         TextColor3 = C.muted,
         TextXAlignment = Enum.TextXAlignment.Left,
         TextYAlignment = Enum.TextYAlignment.Top,
@@ -1560,28 +1608,42 @@ local function showHelp(argument: string)
     else
         helpTitle.Text = colored("HELP", C.accent) .. colored("  " .. kind .. " commands", C.text)
 
-        local order_of_categories = {}
         local groups = {}
+        local firstSeen = {}
 
         for _, entry in commands.list do
             local group = groups[entry.cat]
             if not group then
                 group = {}
                 groups[entry.cat] = group
-                table.insert(order_of_categories, entry.cat)
+                table.insert(firstSeen, entry.cat)
             end
             table.insert(group, entry)
         end
 
-        -- "Other" and "Help" go last.
-        table.sort(order_of_categories, function(a, b)
-            local ra = (a == "Help" and 2) or (a == "Other" and 1) or 0
-            local rb = (b == "Help" and 2) or (b == "Other" and 1) or 0
-            return ra < rb
-        end)
+        -- A fixed order of the groups ("Other" and "Help" last); table.sort is not stable, so it is not used here.
+        local categories = {}
+        local placed = {}
+        for _, name in CATEGORY_ORDER do
+            if groups[name] then
+                table.insert(categories, name)
+                placed[name] = true
+            end
+        end
+        for _, name in firstSeen do
+            if not placed[name] and name ~= "Other" and name ~= "Help" then
+                table.insert(categories, name)
+                placed[name] = true
+            end
+        end
+        for _, name in { "Other", "Help" } do
+            if groups[name] then
+                table.insert(categories, name)
+            end
+        end
 
-        for _, category in order_of_categories do
-            helpLine(nextOrder(), colored(string.upper(category), C.accent), 22)
+        for _, category in categories do
+            helpLine(nextOrder(), colored(string.upper(category), C.accent), 26)
             for _, entry in groups[category] do
                 helpLine(nextOrder(), commandHelpLine(entry, commands.emotes))
             end
