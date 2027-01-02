@@ -44,7 +44,7 @@ The finished command lists for the sniper and the stand. The two big tables are 
 
 - At start the bots read the codes on the board near the bank and redeem them, 5 s apart, and they look at the board again every minute for new ones. The sniper does this first and then goes through the script's remote code list. The stand does it as well. The stand's `code` command still redeems the remote list.
 
-## Sniper commands (68 rows)
+## Sniper commands (69 rows)
 
 ### Summon
 
@@ -157,6 +157,7 @@ The finished command lists for the sniper and the stand. The two big tables are 
 | `unfp` |  | Fake position off. |
 | `forceexclusive` |  | Does nothing (kept for old scripts). |
 | `disableexclusive` |  | Does nothing (kept for old scripts). |
+| `kicks` |  | Each bot tells its last disconnect: what the server said, how long the bot had been in and what it sent in the last seconds. |
 
 ### Help
 
@@ -412,4 +413,10 @@ Set them in the tables at the top of `loader.lua`, or for one session with `getg
 | `FollowLead` | `false` | Seconds a bot aims ahead of you while you move. `false` means 1 / `FollowSmoothing`, `0` switches it off. |
 | `FollowEmote` | `131108940793568` | The emote the bots play all the time after `ss`, and what `emote default` picks. `false` means none. |
 | `BlockInterval` | `0.05` | Seconds between the bots' Block remote calls. `0` is every frame, like the original, and lags the server. |
+| `FireGovernor` | `true` | Guns fire at the pace the game's own client allows (the AUG about 4 shots a second) instead of once per frame, and the two settings below pace stomps and shop clicks. `false` is the original for all three: every frame. |
+| `StompInterval` | `0.25` | Seconds between the bots' Stomp remote calls (while `FireGovernor` is `true`). `0` is every frame, like the original. |
+| `BuyClickInterval` | `0.25` | Seconds between clicks on a shop item while a bot buys (while `FireGovernor` is `true`). `0` is every frame, like the original. |
+| `BuyGiveUp` | `12` | Seconds a purchase may take before the bot stops, says so on the bar and leaves that item alone for a minute. Before buying, the bot also compares the price in the item's name with its cash. `0` is the original: never give up, no cash check. |
+| `StaffAttribute` | `true` | Also leave the server when a player gets the game's admin panel attribute (`AdminPanelAllowed`, or `AdminPanel`). `false` keeps only the group role check. |
+| `Blackbox` | `true` | Keep `dahood_bus/blackbox_<bot>.json` up to date and write a `kick_<bot>_<time>.json` at a disconnect. The `kicks` command reads it. |
 | `AuraRange` | `30` | Aura range in studs. `dist <studs>` changes it while running. |

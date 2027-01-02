@@ -176,6 +176,7 @@ local SNIPER_DOCS = {
     { "unfp", "Other", "", "Fake position off." },
     { "forceexclusive", "Other", "", "Does nothing (kept for old scripts)." },
     { "disableexclusive", "Other", "", "Does nothing (kept for old scripts)." },
+    { "kicks", "Other", "", "Each bot tells its last disconnect: what the server said, how long the bot had been in and what it sent in the last seconds." },
 }
 
 local STAND_DOCS = {

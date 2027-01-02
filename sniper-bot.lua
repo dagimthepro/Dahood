@@ -136,6 +136,16 @@ local Dh = {
 	-- seconds at most; 0 brings back the original every-frame behaviour.
 	BlockInterval = tonumber(getgenv().Configuration.BlockInterval) or 0.05,
 	BlockAt = 0,
+	-- Kick protection (the block after the services, and CHANGES.md "Kicks"). FireGovernor sends the gun, stomp and shop
+	-- remotes at the game's own pace instead of once per frame; false brings back the original. The intervals are seconds,
+	-- 0 = every call. BuyGiveUp: seconds a shop purchase may take before it is paused for a minute (0 = never give up, and
+	-- no cash check). StaffAttribute: leave when a player gets the admin panel attribute. Blackbox: the flight recorder.
+	FireGovernor = getgenv().Configuration.FireGovernor ~= false,
+	StompInterval = math.max(tonumber(getgenv().Configuration.StompInterval) or 0.25, 0),
+	ClickInterval = math.max(tonumber(getgenv().Configuration.BuyClickInterval) or 0.25, 0),
+	BuyGiveUp = math.max(tonumber(getgenv().Configuration.BuyGiveUp) or 12, 0),
+	StaffAttribute = getgenv().Configuration.StaffAttribute ~= false,
+	Blackbox = getgenv().Configuration.Blackbox ~= false,
 	FollowEmote = getgenv().Configuration.FollowEmote,
 	-- false after the exit command: the game hooks below then pass everything through untouched.
 	Active = true,
@@ -185,6 +195,639 @@ if LocalPlayer.Name == Owner then
 
 	return
 end
+
+-- <dahood kick protection>
+-- Kick protection ------------------------------------------------------------------------------------------------------
+-- The game's server kicked some bots at random times ("You have been kicked from the game", error 267; the client logs
+-- it as "Server Kick Message"). The server's rules cannot be read from here, so these helpers do two things: the bot sends
+-- what the game's own client would send, and it records what it did, so the next kick can be explained (CHANGES.md,
+-- "Kicks").
+--
+-- What the bot sent that the game's own client never does (measured on the game's scripts):
+--   ShootGun  one call per frame for every tool, about 117 a second. The game's client waits ShootingCooldown + 0.0095 s,
+--             and a burst gun (it has a ToleranceCooldown value, like the AUG) fires 3 rounds and then waits that long.
+--   Stomp     one call per frame. The game's client waits 0.4 s and more between two.
+--   Shop      one click per frame for as long as a purchase does not go through (no timeout, no check of the cash).
+-- Switches in the loader: FireGovernor, StompInterval, BuyClickInterval, BuyGiveUp, StaffAttribute, Blackbox.
+
+Dh.Gates = {}
+Dh.Counts = {}
+Dh.GunState = setmetatable({}, { __mode = "k" })
+Dh.BuyRetryAt = {}
+Dh.Samples = {}
+Dh.Events = {}
+Dh.Frames = 0
+Dh.StartedAt = os.time()
+Dh.GunGap = 0.0095 -- what the game's own gun scripts add to ShootingCooldown
+Dh.GunMargin = 0.01 -- how much slower than the game's client the bot stays
+Dh.GunDefaultCooldown = 0.1 -- for a tool that has no ShootingCooldown value
+Dh.BurstRounds = 3 -- rounds of one burst (the game's burst script fires up to 3)
+Dh.BuyRetrySeconds = 60
+Dh.SampleLimit = 150
+Dh.EventLimit = 80
+Dh.StaffAttributes = { "AdminPanelAllowed", "AdminPanel" }
+
+-- True at most once per `interval` seconds for each key.
+Dh.Gate = function(key, interval, now)
+	now = now or os.clock()
+
+	local last = Dh.Gates[key]
+
+	if last and now - last < interval then
+		return false
+	end
+
+	Dh.Gates[key] = now
+
+	return true
+end
+
+Dh.Count = function(name, amount)
+	Dh.Counts[name] = (Dh.Counts[name] or 0) + (amount or 1)
+end
+
+-- A whole number for the file: NaN and infinity would make the JSON encoder fail.
+Dh.Round = function(number)
+	if type(number) ~= "number" or number ~= number or number == math.huge or number == -math.huge then
+		return 0
+	end
+
+	return math.floor(number + 0.5)
+end
+
+Dh.Event = function(kind, text)
+	if not Dh.Blackbox then
+		return
+	end
+
+	local events = Dh.Events
+
+	events[#events + 1] = { t = os.time(), k = kind, x = string.sub(tostring(text), 1, 160) }
+
+	while #events > Dh.EventLimit do
+		table.remove(events, 1)
+	end
+end
+
+-- Guns -----------------------------------------------------------------------------------------------------------------
+Dh.NumberOf = function(parent, name)
+	local child = parent:FindFirstChild(name)
+
+	if child and child:IsA("ValueBase") and type(child.Value) == "number" then
+		return child.Value
+	end
+
+	return nil
+end
+
+-- A burst gun fires up to BurstRounds rounds `gap` apart, and its next burst begins `tolerance` seconds after the last
+-- round (the later of the two readings of the game's script, so the bot is never faster than the game's client).
+Dh.BurstAllowed = function(state, now, gap, tolerance)
+	if state.count >= 1 and state.count < Dh.BurstRounds and now - state.last < tolerance then
+		if now - state.last >= gap then
+			state.count += 1
+			state.last = now
+
+			return true
+		end
+
+		return false
+	end
+
+	if state.count == 0 or now - state.last >= tolerance then
+		state.count = 1
+		state.last = now
+
+		return true
+	end
+
+	return false
+end
+
+-- True when this tool may send another ShootGun now. ShootGun is called once per frame by every attack loop; this turns
+-- that into the game's own cadence: ShootingCooldown + 0.0095 s between two rounds, bursts for the guns that have a
+-- ToleranceCooldown, nothing while the clip is empty (the bot reloads on its own when Ammo reaches 0).
+Dh.FireAllowed = function(tool, now)
+	if not Dh.FireGovernor then
+		Dh.Count("shoot")
+
+		return true
+	end
+
+	now = now or os.clock()
+
+	local state = Dh.GunState[tool]
+
+	if not state then
+		state = { last = -math.huge, count = 0 }
+		Dh.GunState[tool] = state
+	end
+
+	local ammo = Dh.NumberOf(tool, "Ammo")
+
+	if ammo and ammo <= 0 then
+		Dh.Count("shootEmpty")
+
+		return false
+	end
+
+	local gap = (Dh.NumberOf(tool, "ShootingCooldown") or Dh.GunDefaultCooldown) + Dh.GunGap + Dh.GunMargin
+	local tolerance = Dh.NumberOf(tool, "ToleranceCooldown")
+	local allowed
+
+	if tolerance and tolerance > 0 then
+		allowed = Dh.BurstAllowed(state, now, gap, tolerance)
+	else
+		allowed = now - state.last >= gap
+
+		if allowed then
+			state.last = now
+		end
+	end
+
+	Dh.Count(allowed and "shoot" or "shootHeld")
+
+	return allowed
+end
+
+-- The stomp remote at the game's pace instead of once per frame (0 = every call, like the original).
+Dh.Stomp = function()
+	if Dh.FireGovernor and not Dh.Gate("stomp", Dh.StompInterval) then
+		Dh.Count("stompHeld")
+
+		return
+	end
+
+	Dh.Count("stomp")
+	MainEvent:FireServer("Stomp")
+end
+
+-- Shop ---------------------------------------------------------------------------------------------------------------
+-- A click on a shop item at most once per Dh.ClickInterval.
+Dh.Click = function(detector)
+	if Dh.FireGovernor and not Dh.Gate("click", Dh.ClickInterval) then
+		return
+	end
+
+	Dh.Count("click")
+	fireclickdetector(detector)
+end
+
+-- The shop names carry the price ("[AUG] - $2261"). nil when a name has none.
+Dh.PriceOf = function(name)
+	local digits = string.match(tostring(name), "%$%s*([%d,]+)")
+
+	if digits then
+		return tonumber((string.gsub(digits, ",", "")))
+	end
+
+	return nil
+end
+
+Dh.Cash = function()
+	local ok, cash = pcall(function()
+		return LocalPlayer.DataFolder.Currency.Value
+	end)
+
+	if ok and type(cash) == "number" then
+		return cash
+	end
+
+	return nil
+end
+
+-- true unless the name has a price and the bot's cash is known and below it.
+Dh.CanAfford = function(name)
+	local price = Dh.PriceOf(name)
+	local cash = Dh.Cash()
+
+	if price and cash and cash < price then
+		return false, cash, price
+	end
+
+	return true, cash, price
+end
+
+-- false while the purchase of `key` is paused after it failed.
+Dh.BuyAllowed = function(key)
+	local at = Dh.BuyRetryAt[key]
+
+	return at == nil or os.clock() >= at
+end
+
+Dh.BuyFailed = function(key, why)
+	Dh.BuyRetryAt[key] = os.clock() + Dh.BuyRetrySeconds
+	Dh.Event("buy", key .. ": " .. why)
+	pcall(BotReply, LocalPlayer.Name .. ": could not buy " .. key .. " (" .. why .. "), trying again in " .. Dh.BuyRetrySeconds .. " s")
+end
+
+-- Before a buying loop: false when the bot cannot pay. The loop is skipped and the purchase tried again later.
+Dh.BuyStart = function(key, itemName)
+	if Dh.BuyGiveUp <= 0 then
+		return true
+	end
+
+	local affordable, cash, price = Dh.CanAfford(itemName)
+
+	if not affordable then
+		Dh.BuyFailed(key, "not enough cash, has $" .. Dh.Round(cash) .. " of $" .. Dh.Round(price))
+
+		return false
+	end
+
+	return true
+end
+
+-- The os.clock() time at which a buying loop gives up; nil when giving up is off.
+Dh.BuyDeadline = function()
+	if Dh.BuyGiveUp > 0 then
+		return os.clock() + Dh.BuyGiveUp
+	end
+
+	return nil
+end
+
+-- For the `until` of a buying loop: true (and the purchase paused) once the deadline has passed.
+Dh.BuyExpired = function(deadline, key)
+	if deadline and os.clock() > deadline then
+		Dh.BuyFailed(key, "no success after " .. Dh.BuyGiveUp .. " s")
+
+		return true
+	end
+
+	return false
+end
+
+-- Staff ----------------------------------------------------------------------------------------------------------------
+-- The admin role of the game's group is spelled "ADMlN" (a lowercase L, measured), so lowercase "admin" never matched it.
+-- Letters that can stand in for an i are folded before the names are compared.
+Dh.FoldRole = function(role)
+	return (string.gsub(string.lower(tostring(role)), "[l1|]", "i"))
+end
+
+-- true when the player's rank in the group reaches the rule's minRank.
+Dh.RankHit = function(player, groupId, rule)
+	if not rule.minRank then
+		return false
+	end
+
+	local ok, rank = pcall(player.GetRankInGroup, player, groupId)
+
+	return ok and type(rank) == "number" and rank >= rule.minRank
+end
+
+-- The name of the replicated attribute that marks a player as allowed to open the game's admin panel, or nil.
+Dh.StaffAttributeOf = function(player)
+	for _, name in ipairs(Dh.StaffAttributes) do
+		if player:GetAttribute(name) == true then
+			return name
+		end
+	end
+
+	return nil
+end
+
+Dh.StaffHit = function(player, reason)
+	if not Dh.Active then
+		return
+	end
+
+	Dh.Event("staff", player.Name .. " " .. reason)
+	LocalPlayer:Kick(`a mod was on your game | triggered by: {player.DisplayName} (@{player.Name}) | id: {player.UserId} | reason: {reason}`)
+end
+
+-- Checks the attribute now and watches it, because the game sets it some time after the player has joined. true when
+-- the player is staff already.
+Dh.WatchStaff = function(player)
+	if not Dh.StaffAttribute then
+		return false
+	end
+
+	local current = Dh.StaffAttributeOf(player)
+
+	if current then
+		Dh.StaffHit(player, "attribute " .. current)
+
+		return true
+	end
+
+	for _, name in ipairs(Dh.StaffAttributes) do
+		lib:AddConnection("Dahood staff " .. player.UserId .. " " .. name, player:GetAttributeChangedSignal(name):Connect(function()
+			if player:GetAttribute(name) == true then
+				Dh.StaffHit(player, "attribute " .. name)
+			end
+		end))
+	end
+
+	return false
+end
+
+-- Black box ------------------------------------------------------------------------------------------------------------
+-- The last Dh.SampleLimit seconds of what the bot sent (counts per second of ShootGun, Stomp, Block and shop clicks, and
+-- how many calls the pacing held back), its frame rate, ping and position, and the events around them (commands,
+-- statuses, players joining and leaving, staff hits). Written to dahood_bus/blackbox_<bot>.json every few seconds, and
+-- once more when Roblox shows the disconnect prompt, with its message; a disconnect is also kept in
+-- dahood_bus/kick_<bot>_<time>.json. Everything runs inside pcall: a failure here never reaches the bot.
+Dh.Network = function()
+	local ping, kbps
+
+	pcall(function()
+		local stats = game:GetService("Stats")
+
+		ping = stats.Network.ServerStatsItem["Data Ping"]:GetValue()
+		kbps = stats.DataSendKbps
+	end)
+
+	return ping, kbps
+end
+
+Dh.Sample = function()
+	local now = os.clock()
+	local elapsed = now - (Dh.SampleAt or now)
+	local frames = Dh.Frames
+	local sample = { t = os.time(), c = Dh.Counts }
+
+	Dh.SampleAt = now
+	Dh.Frames = 0
+	Dh.Counts = {}
+
+	if elapsed > 0 then
+		sample.fps = Dh.Round(frames / elapsed)
+	end
+
+	local ping, kbps = Dh.Network()
+
+	if ping then
+		sample.ping = Dh.Round(ping)
+	end
+
+	if kbps then
+		sample.kbps = Dh.Round(kbps * 10) / 10
+	end
+
+	local character = LocalPlayer.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+
+	if root then
+		local position = root.Position
+
+		sample.pos = { Dh.Round(position.X), Dh.Round(position.Y), Dh.Round(position.Z) }
+
+		if Dh.LastPosition then
+			local jump = (position - Dh.LastPosition).Magnitude
+
+			if jump > 300 and Dh.Gate("jumpEvent", 15) then
+				Dh.Event("jump", Dh.Round(jump) .. " studs in one second, now at " .. sample.pos[1] .. " " .. sample.pos[2] .. " " .. sample.pos[3])
+			end
+		end
+
+		Dh.LastPosition = position
+	end
+
+	if Dh.LastStatus then
+		sample.s = string.sub(Dh.LastStatus, 1, 60)
+	end
+
+	local samples = Dh.Samples
+
+	samples[#samples + 1] = sample
+
+	while #samples > Dh.SampleLimit do
+		table.remove(samples, 1)
+	end
+end
+
+-- The text Roblox shows in its disconnect prompt and the error code, as strings (nil when they cannot be read).
+Dh.DisconnectInfo = function()
+	local guiService = game:GetService("GuiService")
+	local message, code
+
+	pcall(function()
+		message = guiService:GetErrorMessage()
+	end)
+	pcall(function()
+		code = tostring(guiService:GetErrorCode())
+	end)
+
+	return message, code
+end
+
+-- true for the prompt of a lost connection or a kick. The error code decides when it could be read, the text otherwise.
+Dh.IsDisconnect = function(message, code)
+	if code then
+		return string.find(code, "Disconnect", 1, true) ~= nil
+	end
+
+	local lower = string.lower(message or "")
+
+	return string.find(lower, "kicked", 1, true) ~= nil or string.find(lower, "disconnected", 1, true) ~= nil or string.find(lower, "lost connection", 1, true) ~= nil
+end
+
+Dh.BlackboxSnapshot = function(ended, message)
+	local admins = {}
+	local players = Players:GetPlayers()
+
+	for _, player in ipairs(players) do
+		if player ~= LocalPlayer and Dh.StaffAttributeOf(player) then
+			admins[#admins + 1] = player.Name
+		end
+	end
+
+	local attributes
+
+	if ended then
+		attributes = {}
+
+		pcall(function()
+			for name, value in pairs(LocalPlayer:GetAttributes()) do
+				local kind = type(value)
+
+				if kind == "boolean" or kind == "number" or kind == "string" then
+					attributes[name] = value
+				end
+			end
+		end)
+	end
+
+	return {
+		v = 1,
+		bot = LocalPlayer.Name,
+		job = game.JobId,
+		place = game.PlaceId,
+		started = Dh.StartedAt,
+		written = os.time(),
+		ended = ended,
+		message = message,
+		players = #players,
+		admins = admins,
+		attributes = attributes,
+		settings = {
+			governor = Dh.FireGovernor,
+			stompInterval = Dh.StompInterval,
+			clickInterval = Dh.ClickInterval,
+			buyGiveUp = Dh.BuyGiveUp,
+			blockInterval = Dh.BlockInterval,
+			staffAttribute = Dh.StaffAttribute
+		},
+		samples = Dh.Samples,
+		events = Dh.Events
+	}
+end
+
+-- archive: also keep the file as dahood_bus/kick_<bot>_<time>.json (a disconnect).
+Dh.BlackboxWrite = function(ended, message, archive)
+	if not Dh.Blackbox then
+		return
+	end
+
+	pcall(function()
+		if not isfolder("dahood_bus") then
+			makefolder("dahood_bus")
+		end
+
+		local text = game:GetService("HttpService"):JSONEncode(Dh.BlackboxSnapshot(ended, message))
+
+		writefile("dahood_bus/blackbox_" .. string.lower(LocalPlayer.Name) .. ".json", text)
+
+		if archive then
+			writefile("dahood_bus/kick_" .. string.lower(LocalPlayer.Name) .. "_" .. os.time() .. ".json", text)
+		end
+	end)
+end
+
+-- One line for the bar about the newest disconnect file of this bot, or nil when there is none. The text of the
+-- file is in `raw`; a kick shows what the bot sent in the last ten seconds before it.
+Dh.KickSummary = function(raw)
+	local ok, data = pcall(function()
+		return game:GetService("HttpService"):JSONDecode(raw)
+	end)
+
+	if not ok or type(data) ~= "table" then
+		return nil
+	end
+
+	local totals = {}
+	local samples = type(data.samples) == "table" and data.samples or {}
+	local first = math.max(1, #samples - 9)
+	local seconds = 0
+
+	for index = first, #samples do
+		local sample = samples[index]
+
+		if type(sample) == "table" then
+			seconds += 1
+
+			for name, count in pairs(type(sample.c) == "table" and sample.c or {}) do
+				totals[name] = (totals[name] or 0) + (tonumber(count) or 0)
+			end
+		end
+	end
+
+	local parts = {}
+
+	for _, name in ipairs({ "shoot", "stomp", "click" }) do
+		parts[#parts + 1] = name .. " " .. (totals[name] or 0)
+	end
+
+	local minutes = math.floor(((tonumber(data.written) or 0) - (tonumber(data.started) or 0)) / 60)
+	local admins = type(data.admins) == "table" and #data.admins or 0
+
+	return tostring(data.message or "disconnected") .. " after " .. minutes .. " min; the last " .. seconds .. " s sent: " .. table.concat(parts, ", ") .. "; players " .. tostring(data.players) .. ", with the admin attribute " .. admins
+end
+
+-- The newest kick_<bot>_<time>.json of this bot as text, or nil.
+Dh.LastKickFile = function()
+	local prefix = "kick_" .. string.lower(LocalPlayer.Name) .. "_"
+	local newest, newestTime = nil, -1
+
+	local ok, files = pcall(listfiles, "dahood_bus")
+
+	if not ok or type(files) ~= "table" then
+		return nil
+	end
+
+	for _, path in ipairs(files) do
+		local base = string.match(path, "[^/\\]+$") or path
+		local escaped = (string.gsub(prefix, "%p", "%%%0"))
+		local stamp = string.match(base, "^" .. escaped .. "(%d+)%.json$")
+
+		if stamp and tonumber(stamp) > newestTime then
+			newest, newestTime = path, tonumber(stamp)
+		end
+	end
+
+	if newest then
+		local okRead, raw = pcall(readfile, newest)
+
+		if okRead then
+			return raw, newestTime
+		end
+	end
+
+	return nil
+end
+
+Dh.StartBlackbox = function()
+	if not Dh.Blackbox then
+		return
+	end
+
+	Dh.StartedAt = os.time()
+	Dh.Event("start", "bot loaded, " .. (Dh.FireGovernor and "pacing on" or "pacing off"))
+
+	lib:AddConnection("Dahood Frames", RunService.Heartbeat:Connect(function()
+		Dh.Frames += 1
+	end))
+	lib:AddConnection("Dahood Disconnect", game:GetService("GuiService").ErrorMessageChanged:Connect(function()
+		local message, code = Dh.DisconnectInfo()
+
+		if not message or message == "" then
+			return
+		end
+
+		local text = (code or "?") .. " | " .. message
+
+		-- A failed teleport shows a message too, and the bot has to keep running after it: only a disconnect ends the session.
+		if not Dh.IsDisconnect(message, code) then
+			Dh.Event("prompt", text)
+
+			return
+		end
+
+		pcall(Dh.Sample)
+		Dh.Event("disconnect", text)
+		Dh.BlackboxWrite("disconnect", text, true)
+		pcall(DahoodBus.Quit)
+	end))
+
+	-- What the owner typed, as the bar sent it, so a kick can be matched to the command before it.
+	if getgenv().ChatConnection then
+		table.insert(getgenv().ChatConnection, DahoodBus.Listen(function(text)
+			Dh.Event("cmd", tostring(text))
+		end))
+	end
+
+	task.spawn(function()
+		local sinceWrite = 0
+
+		while DahoodBus.Alive() and Dh.Active do
+			task.wait(1)
+			pcall(Dh.Sample)
+
+			sinceWrite += 1
+
+			if sinceWrite >= 5 then
+				sinceWrite = 0
+				Dh.BlackboxWrite()
+			end
+		end
+
+		if Dh.Exiting then
+			Dh.BlackboxWrite("exit", "exit command")
+		end
+	end)
+end
+-- </dahood kick protection>
 
 local u66
 local u67
@@ -596,6 +1239,11 @@ Check = function(i)
 		return
 	end
 
+	-- The admin panel attribute the game puts on its staff; it is also watched, because it arrives after the join.
+	if Dh.WatchStaff(i) then
+		return
+	end
+
 	local Y = {}
 	local W = true
 	local M, l = pcall(i.IsInGroup, i, 10604500)
@@ -608,7 +1256,7 @@ Check = function(i)
 		end
 	end
 
-	for M, l in pairs({ [10604500] = { name = "da hood verified", notifies = { "celebs", "roblox verified", "trades" } }, [17215700] = "stars staff", [8068202] = "da hood stars", [4698921] = { name = "da hood entertainment", forbidden = { "owner", "admin", "devs", "monetization", "contributed", "moderators" } } }) do
+	for M, l in pairs({ [10604500] = { name = "da hood verified", notifies = { "celebs", "roblox verified", "trades" } }, [17215700] = "stars staff", [8068202] = "da hood stars", [4698921] = { name = "da hood entertainment", minRank = 50, forbidden = { "owner", "admin", "devs", "monetization", "contributed", "moderators" } } }) do
 		local O, y = pcall(i.IsInGroup, i, M)
 
 		if O and y then
@@ -619,7 +1267,8 @@ Check = function(i)
 					if l.notifies and table.find(l.notifies, string.lower(y)) then
 					end
 
-					if l.forbidden and table.find(l.forbidden, string.lower(y)) then
+					-- The admin role is spelled "ADMlN" in the group, so the name is folded first; the rank (50 and up) catches the rest.
+					if l.forbidden and (table.find(l.forbidden, Dh.FoldRole(y)) or Dh.RankHit(i, M, l)) then
 						table.insert(Y, `{l.name} - {y}`)
 					end
 				else
@@ -1953,6 +2602,12 @@ ShootGun = function(i)
 			for _ = 1, #W do
 				local l = W[_]
 
+				-- One ShootGun per frame and tool was far above what the game's own client sends. The governor lets a tool
+				-- fire at its own cadence, and the raycast scan below only runs when it does.
+				if not (l:IsA("Tool") and l:FindFirstChild("Handle") and Dh.FireAllowed(l)) then
+					continue
+				end
+
 				task.spawn(function()
 					if l:IsA("Tool") and l:FindFirstChild("Handle") then
 						if tick() - n6 < 0.01 and t4 then
@@ -2171,6 +2826,19 @@ end
 Status = function(p16)
 	if TextLabel.Visible then
 		TextLabel.Text = p16
+	end
+
+	-- For the black box: the text the bot shows now, and a note when it changes (at most two a second).
+	if Dh.Blackbox then
+		local text = tostring(p16)
+
+		if text ~= Dh.LastStatus then
+			Dh.LastStatus = text
+
+			if Dh.Gate("statusEvent", 0.4) then
+				Dh.Event("status", text)
+			end
+		end
 	end
 end
 BringingTarget = function(i)
@@ -2437,6 +3105,20 @@ CreateThings("Emote!", function(p_args)
 end, false, false)
 Create("Exit!", function()
 	DhExit()
+end, true)
+
+-- The last disconnect of this bot, from the file the black box keeps when Roblox shows the disconnect prompt
+-- (Dh.LastKickFile, Dh.KickSummary).
+Create("Kicks!", function()
+	local raw, stamp = Dh.LastKickFile()
+
+	if not raw then
+		BotReply(LocalPlayer.Name .. ": no disconnect recorded yet")
+
+		return
+	end
+
+	BotReply(LocalPlayer.Name .. ", " .. os.date("%m-%d %H:%M", stamp) .. ": " .. (Dh.KickSummary(raw) or "the disconnect file could not be read"))
 end, true)
 
 local u265 = false
@@ -3237,7 +3919,7 @@ lib:AddConnection("Stomp", RunService.Heartbeat:Connect(function()
 								end
 
 								MoveTo(CFrame.new(u68.Character.UpperTorso.Position) * CFrame.new(math.random(-RandomStompOffset, RandomStompOffset), StompHeight, math.random(-RandomStompOffset, RandomStompOffset)))
-								MainEvent:FireServer("Stomp")
+								Dh.Stomp()
 								Status("stomping " .. u68.Name .. "...")
 								lib:AddConnection("Test Stomp", RunService.Heartbeat:Connect(function()
 									if lib:Is_Dead(u68) and lib:Is_Dead(u68).Value then
@@ -3423,7 +4105,7 @@ lib:AddConnection("Auto Kill", RunService.Heartbeat:Connect(function()
 								end
 
 								MoveTo(CFrame.new(u68.Character.UpperTorso.Position) * CFrame.new(math.random(-RandomStompOffset, RandomStompOffset), StompHeight, math.random(-RandomStompOffset, RandomStompOffset)))
-								MainEvent:FireServer("Stomp")
+								Dh.Stomp()
 								Status("stomping " .. u68.Name .. "...")
 								lib:AddConnection("Test Stomp", RunService.Heartbeat:Connect(function()
 									if lib:Is_Dead(u68) and lib:Is_Dead(u68).Value then
@@ -4483,7 +5165,7 @@ DhSentryAct = function()
 
 		job.stomped = true
 		MoveTo(CFrame.new(torso.Position) * CFrame.new(math.random(-RandomStompOffset, RandomStompOffset), StompHeight, math.random(-RandomStompOffset, RandomStompOffset)))
-		MainEvent:FireServer("Stomp")
+		Dh.Stomp()
 		Status("sentry: stomping " .. offender.Name)
 	else
 		DhSentryFinish(job, "Sentry: " .. offender.Name .. " knocked out")
@@ -4546,7 +5228,7 @@ lib:AddConnection("Real Time", RunService.Heartbeat:Connect(function()
 			local d = t5[i].Gun.Name:match("%[.-%]")
 			local u = t5[i].Gun.Name
 
-			if not LocalPlayer.Backpack:FindFirstChild(d) and not LocalPlayer.Character:FindFirstChild(d) and not u123 then
+			if not LocalPlayer.Backpack:FindFirstChild(d) and not LocalPlayer.Character:FindFirstChild(d) and not u123 and Dh.BuyAllowed(u) then
 				u123 = true
 
 				local i = Workspace.Ignored.Shop[u]
@@ -4557,20 +5239,26 @@ lib:AddConnection("Real Time", RunService.Heartbeat:Connect(function()
 					return
 				end
 
-				repeat
-					RunService.Heartbeat:Wait()
+				-- Shop clicks at the game's pace. A purchase that cannot go through (no cash, out of reach) is given up for a
+				-- minute instead of clicking on every frame for ever (Dh.BuyStart, Dh.BuyExpired).
+				if Dh.BuyStart(u, u) then
+					local giveUp = Dh.BuyDeadline()
 
-					if u99 then
-						u99 = false
+					repeat
+						RunService.Heartbeat:Wait()
+
+						if u99 then
+							u99 = false
+						end
+
+						Dh.Click(i.ClickDetector)
+						MoveTo(i.Head.CFrame)
+						Status("purchasing " .. d)
+					until LocalPlayer.Backpack:FindFirstChild(d) or LocalPlayer.Character:FindFirstChild(d) or Dh.BuyExpired(giveUp, u)
+
+					if not u99 then
+						u99 = true
 					end
-
-					fireclickdetector(i.ClickDetector)
-					MoveTo(i.Head.CFrame)
-					Status("purchasing " .. d)
-				until LocalPlayer.Backpack:FindFirstChild(d) or LocalPlayer.Character:FindFirstChild(d)
-
-				if not u99 then
-					u99 = true
 				end
 
 				u123 = false
@@ -4592,38 +5280,42 @@ lib:AddConnection("Real Time", RunService.Heartbeat:Connect(function()
 					C = true
 				end
 
-				if C and not u123 then
+				if C and not u123 and Dh.BuyAllowed("ammo " .. d) then
 					u123 = true
 
 					local g = Workspace.Ignored.Shop[t5[i].Ammo.Name]
 					local i = 0
 
-					repeat
-						local P = tonumber(LocalPlayer.DataFolder.Inventory[d].Value) or 0
+					if Dh.BuyStart("ammo " .. d, g.Name) then
+						local giveUp = Dh.BuyDeadline()
 
-						if u99 then
-							u99 = false
+						repeat
+							local P = tonumber(LocalPlayer.DataFolder.Inventory[d].Value) or 0
+
+							if u99 then
+								u99 = false
+							end
+
+							if not (LocalPlayer.Backpack:FindFirstChild(d) or LocalPlayer.Character:FindFirstChild(d)) then
+								break
+							end
+
+							if LocalPlayer and LocalPlayer.Character and LocalPlayer.Backpack and lib:Humanoid(LocalPlayer) and LocalPlayer.Character:FindFirstChildWhichIsA("Tool") then
+								lib:Humanoid(LocalPlayer):UnequipTools()
+							end
+
+							Dh.Click(g.ClickDetector)
+							MoveTo(g.Head.CFrame)
+							RunService.Heartbeat:Wait()
+
+							if tonumber(LocalPlayer.DataFolder.Inventory[d].Value) > P then
+								i = i + 1
+							end
+						until i >= TimesAmmo or Dh.BuyExpired(giveUp, "ammo " .. d)
+
+						if not u99 then
+							u99 = true
 						end
-
-						if not (LocalPlayer.Backpack:FindFirstChild(d) or LocalPlayer.Character:FindFirstChild(d)) then
-							break
-						end
-
-						if LocalPlayer and LocalPlayer.Character and LocalPlayer.Backpack and lib:Humanoid(LocalPlayer) and LocalPlayer.Character:FindFirstChildWhichIsA("Tool") then
-							lib:Humanoid(LocalPlayer):UnequipTools()
-						end
-
-						fireclickdetector(g.ClickDetector)
-						MoveTo(g.Head.CFrame)
-						RunService.Heartbeat:Wait()
-
-						if tonumber(LocalPlayer.DataFolder.Inventory[d].Value) > P then
-							i = i + 1
-						end
-					until i >= TimesAmmo
-
-					if not u99 then
-						u99 = true
 					end
 
 					u123 = false
@@ -4632,7 +5324,7 @@ lib:AddConnection("Real Time", RunService.Heartbeat:Connect(function()
 		end
 	end
 
-	if LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("BodyEffects") and LocalPlayer.Character.BodyEffects:FindFirstChild("Armor") and LocalPlayer.Character:FindFirstChild("HumanoidRootPart") and LocalPlayer.Character:FindFirstChild("Humanoid") and LocalPlayer.Character.BodyEffects.Armor.Value < 100 and not u123 then
+	if LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("BodyEffects") and LocalPlayer.Character.BodyEffects:FindFirstChild("Armor") and LocalPlayer.Character:FindFirstChild("HumanoidRootPart") and LocalPlayer.Character:FindFirstChild("Humanoid") and LocalPlayer.Character.BodyEffects.Armor.Value < 100 and not u123 and Dh.BuyAllowed("armor") then
 		u123 = true
 
 		local i = HighMediumArmor
@@ -4643,20 +5335,24 @@ lib:AddConnection("Real Time", RunService.Heartbeat:Connect(function()
 			return
 		end
 
-		repeat
-			RunService.Heartbeat:Wait()
+		if Dh.BuyStart("armor", i.Name) then
+			local giveUp = Dh.BuyDeadline()
 
-			if u99 then
-				u99 = false
+			repeat
+				RunService.Heartbeat:Wait()
+
+				if u99 then
+					u99 = false
+				end
+
+				Dh.Click(i.ClickDetector)
+				MoveTo(i.Head.CFrame)
+				Status("purchasing high-medium armor...")
+			until (LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("BodyEffects") and LocalPlayer.Character.BodyEffects:FindFirstChild("Armor") and LocalPlayer.Character.BodyEffects.Armor.Value > 100) or Dh.BuyExpired(giveUp, "armor")
+
+			if not u99 then
+				u99 = true
 			end
-
-			fireclickdetector(i.ClickDetector)
-			MoveTo(i.Head.CFrame)
-			Status("purchasing high-medium armor...")
-		until LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("BodyEffects") and LocalPlayer.Character.BodyEffects:FindFirstChild("Armor") and LocalPlayer.Character.BodyEffects.Armor.Value > 100
-
-		if not u99 then
-			u99 = true
 		end
 
 		u123 = false
@@ -4688,7 +5384,7 @@ lib:AddConnection("Real Time", RunService.Heartbeat:Connect(function()
 				end
 
 				if not ((i and i:FindFirstChild("[Mask]")) or (g and (g:FindFirstChild("[Mask]") or g:FindFirstChild("In-gameMask")))) then
-					fireclickdetector(v.ClickDetector)
+					Dh.Click(v.ClickDetector)
 					MoveTo(v.Head.CFrame)
 					Status("purchasing ninja mask...")
 				end
@@ -4938,6 +5634,7 @@ lib:AddConnection("Real Time", RunService.Heartbeat:Connect(function()
 
 		if clock - Dh.BlockAt >= Dh.BlockInterval then
 			Dh.BlockAt = clock
+			Dh.Count("block", 2)
 			MainEvent:FireServer("Block", true)
 			wait()
 			MainEvent:FireServer("Block", false)
@@ -5215,6 +5912,8 @@ task.spawn(function()
 	end
 end)
 lib:AddConnection("PlayerLeaved", Players.PlayerRemoving:Connect(function(player)
+	Dh.Event("leave", player.Name)
+
 	if player == LocalPlayer then
 		setfflag("NextGenReplicatorEnabledWrite4", "false")
 	end
@@ -5230,6 +5929,8 @@ lib:AddConnection("PlayerLeaved", Players.PlayerRemoving:Connect(function(player
 	end
 end))
 lib:AddConnection("PlayerAdded", Players.PlayerAdded:Connect(function(player)
+	Dh.Event("join", player.Name)
+
 	if UserId and player.UserId == UserId then
 		u66 = player
 		UserId = nil
@@ -5659,3 +6360,4 @@ end
 
 DhCatalogReady = true
 DahoodBus.PublishCatalog()
+pcall(Dh.StartBlackbox)

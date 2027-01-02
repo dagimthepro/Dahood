@@ -72,6 +72,12 @@ local DEFAULT_SNIPER = {
     FollowLead = false,                 -- seconds a bot aims ahead of you while you move; false = 1 / FollowSmoothing, 0 = off
     FollowEmote = 131108940793568,      -- emote the bots play all the time after ss (and what "emote default" picks); false = none
     BlockInterval = 0.05,               -- seconds between the bots' Block remote calls; 0 = every frame like the original (lags the server)
+    FireGovernor = true,                -- true: guns fire at the pace the game's own client allows (the AUG about 4 shots a second) and the two settings below pace stomps and shop clicks; false = the original, every frame for all three
+    StompInterval = 0.25,               -- seconds between the bots' Stomp remote calls (used while FireGovernor is true); 0 = every frame like the original
+    BuyClickInterval = 0.25,            -- seconds between clicks on a shop item while buying (used while FireGovernor is true); 0 = every frame like the original
+    BuyGiveUp = 12,                     -- seconds a purchase may take before the bot stops, says so on the bar and waits a minute; 0 = never give up, no cash check (the original)
+    StaffAttribute = true,              -- also leave when a player gets the game's admin panel attribute (AdminPanelAllowed); false = only the group role check
+    Blackbox = true,                    -- keep dahood_bus/blackbox_<bot>.json up to date and write kick_<bot>_<time>.json at a disconnect ("kicks" reads it)
     AutoMod = false,                    -- not read by this build of the bot
     CrewID = false,                     -- your crew's id (number) for the Crew! command
     VoidView = false,
