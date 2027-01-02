@@ -967,6 +967,9 @@ DahoodBus = (function(botKind)
 		table.insert(catalog, { n = name, k = commandType, p = (commandType == "target" or takesPlayer == true) or nil })
 	end
 
+	-- Set by the bot: returns the emotes it accepts as a list of { n = name, id = "...", k = "emote" or "anim" }.
+	bus.Emotes = nil
+
 	function bus.PublishCatalog()
 		pcall(function()
 			if not isfolder(DIR) then
@@ -977,7 +980,8 @@ DahoodBus = (function(botKind)
 				v = 1,
 				kind = botKind,
 				t = os.time(),
-				cmds = catalog
+				cmds = catalog,
+				emotes = type(bus.Emotes) == "function" and bus.Emotes() or nil
 			}))
 		end)
 	end
@@ -1185,19 +1189,169 @@ DhSlotFor = function(person)
 	return DhSlotCFrame(person)
 end
 
--- Follow mode (the ss command): the bots stand on the ring around the owner, or around the player named, and walk
--- with them. Standing still they play the idle emote.
-DhFollow = {
-	on = false, who = nil, idleSince = nil, lastPos = nil, lastAt = 0, moving = true,
-	glide = 0, walking = false, walkAt = 0, walkSpeed = 0,
+-- Follow mode (the ss command): the bots take their rows behind the owner, or behind the player named, glide along
+-- with them and do the chosen emote all the time.
+DhFollow = { on = false, who = nil }
+
+-- Emotes. What the bots do all the time after ss and after the emote command: a catalog emote, which the Roblox
+-- client plays with Humanoid:PlayEmoteAndGetAnimTrackById (measured on all four test bots: id 131108940793568, named
+-- "xaviersobased" in the catalog, returns the track of animation 113330127557317, 2.97 s, looped), or one of the
+-- looping animations of the Floss! ... Griddy! commands, which the Real Time loop keeps playing through u87.
+-- current is the chosen emote ({ kind = "emote" or "anim", id, name }), keep says the bot must stay on it.
+DhEmote = { track = nil, pending = false, failures = 0, failedAt = 0, reported = nil, keep = false, current = nil, checkAt = 0, names = {} }
+
+-- The same ids as the Floss! ... Griddy! commands.
+DhEmoteAnims = {
+	{ "floss", "10714340543" },
+	{ "inv", "112119483472206" },
+	{ "haunt", "109671265276628" },
+	{ "float", "115030690266962" },
+	{ "coin", "126089616698248" },
+	{ "zen", "84142882991840" },
+	{ "lay", "91029375774220" },
+	{ "beat", "122639636262924" },
+	{ "griddy", "121966805049108" },
 }
 
--- The idle emote is a catalog emote id. The Roblox client plays those with Humanoid:PlayEmoteAndGetAnimTrackById;
--- that call worked for id 131108940793568 on all four test bots and returned the track of the emote's animation
--- (rbxassetid://113330127557317, 2.97 s, looped). The track is kept so it can be stopped when the person moves.
-DhEmote = { track = nil, pending = false, failures = 0 }
+-- Braces mark the part of a bar reply that is an emote name (the bar shows it in blue), so none may be in the name.
+DhEmoteClean = function(name)
+	return (string.gsub(tostring(name), "[{}]", ""))
+end
 
-DhFollowEmoteOff = function()
+DhEmoteLabel = function(kind, id)
+	local known = DhEmote.names[tostring(id)]
+
+	if known then
+		return known
+	end
+
+	return (kind == "anim" and "animation " or "emote ") .. tostring(id)
+end
+
+-- The catalog name of an emote id ("xaviersobased" for the default one), fetched once.
+DhEmoteLookup = function(id)
+	local key = tostring(id)
+
+	if DhEmote.names[key] ~= nil then
+		return
+	end
+
+	DhEmote.names[key] = false
+
+	task.spawn(function()
+		local ok, info = pcall(function()
+			return MarketplaceService:GetProductInfo(tonumber(id))
+		end)
+
+		if ok and type(info) == "table" and type(info.Name) == "string" and info.Name ~= "" then
+			DhEmote.names[key] = DhEmoteClean(info.Name)
+
+			if DhEmote.current and tostring(DhEmote.current.id) == key and DhEmote.current.kind == "emote" then
+				DhEmote.current.name = DhEmote.names[key]
+			end
+
+			if DhEmoteNamesChanged then
+				DhEmoteNamesChanged()
+			end
+		else
+			DhEmote.names[key] = nil
+		end
+	end)
+end
+
+-- The emote ss uses when none was chosen: the FollowEmote setting (false = none).
+DhEmoteDefault = function()
+	if not Dh.FollowEmote then
+		return nil
+	end
+
+	return { kind = "emote", id = tonumber(Dh.FollowEmote), name = DhEmoteLabel("emote", Dh.FollowEmote), default = true }
+end
+
+-- Every emote that has a name: the default one, the named animations, Custom when the setting has an animation.
+DhEmoteChoices = function()
+	local list = {}
+	local default = DhEmoteDefault()
+
+	if default then
+		table.insert(list, default)
+	end
+
+	for _, pair in ipairs(DhEmoteAnims) do
+		table.insert(list, { kind = "anim", id = pair[2], name = pair[1] })
+	end
+
+	if CustomAnimation then
+		table.insert(list, { kind = "anim", id = tostring(CustomAnimation), name = "custom" })
+	end
+
+	return list
+end
+
+DahoodBus.Emotes = function()
+	local list = {}
+
+	for _, choice in ipairs(DhEmoteChoices()) do
+		table.insert(list, { n = DhEmoteClean(choice.name), id = tostring(choice.id), k = choice.kind })
+	end
+
+	return list
+end
+
+-- Set when the catalog has been published once; after that a name that arrives late (the catalog name of the default
+-- emote is fetched from Roblox) is published again.
+DhCatalogReady = false
+
+DhEmoteNamesChanged = function()
+	if DhCatalogReady then
+		DahoodBus.PublishCatalog()
+	end
+end
+
+-- "griddy", "xavier" (the start of a name), "131108940793568" (a catalog emote id), "anim 121966805049108" (a raw
+-- animation id), "default". nil when nothing fits.
+DhEmoteFind = function(text)
+	local wanted = string.lower((string.gsub(text, "^%s*(.-)%s*$", "%1")))
+
+	if wanted == "" then
+		return nil
+	end
+
+	local rawAnimation = string.match(wanted, "^anim%s+(%d+)$")
+
+	if rawAnimation then
+		return { kind = "anim", id = rawAnimation, name = "animation " .. rawAnimation }
+	end
+
+	if string.match(wanted, "^%d+$") then
+		DhEmoteLookup(wanted)
+
+		return { kind = "emote", id = tonumber(wanted), name = DhEmoteLabel("emote", wanted) }
+	end
+
+	local choices = DhEmoteChoices()
+
+	if wanted == "default" or wanted == "reset" then
+		return DhEmoteDefault()
+	end
+
+	for _, choice in ipairs(choices) do
+		if string.lower(choice.name) == wanted then
+			return choice
+		end
+	end
+
+	for _, choice in ipairs(choices) do
+		if string.sub(string.lower(choice.name), 1, #wanted) == wanted then
+			return choice
+		end
+	end
+
+	return nil
+end
+
+-- Stops what the emote started: the catalog emote's track, or the looping animation it put into u87.
+DhEmoteOff = function()
 	local track = DhEmote.track
 
 	DhEmote.track = nil
@@ -1207,18 +1361,70 @@ DhFollowEmoteOff = function()
 			track:Stop(0.15)
 		end)
 	end
+
+	local current = DhEmote.current
+
+	if current and current.kind == "anim" and u87 == current.id then
+		local id = u87
+
+		u87 = nil
+		pcall(AnimStop, id)
+	end
+end
+
+-- Any other command ends the emote (like it ends the follow mode); the emote command and ss start it again.
+DhEmoteStop = function()
+	DhEmote.keep = false
+	DhEmoteOff()
+end
+
+-- Makes `entry` the emote and keeps the bot on it.
+DhEmoteSet = function(entry)
+	DhEmoteOff()
+
+	DhEmote.current = entry
+	DhEmote.keep = true
+	DhEmote.failures = 0
+
+	if entry.kind == "anim" then
+		-- The Real Time loop plays u87 on a loop and plays it again whenever it stops.
+		u87 = entry.id
+	elseif entry.kind == "emote" then
+		DhEmoteLookup(entry.id)
+	end
+end
+
+-- ss: stay on the chosen emote, or on the default one.
+DhEmoteStart = function()
+	local current = DhEmote.current or DhEmoteDefault()
+
+	if current then
+		DhEmoteSet(current)
+	end
 end
 
 DhFollowEmoteOn = function(humanoid)
-	if DhEmote.track or DhEmote.pending or not Dh.FollowEmote or DhEmote.failures >= 3 then
+	local current = DhEmote.current
+
+	if DhEmote.track or DhEmote.pending or not current or current.kind ~= "emote" then
 		return
+	end
+
+	-- After three failures in a row it waits five seconds and tries again: the failure may have been a respawn that
+	-- was still loading.
+	if DhEmote.failures >= 3 then
+		if os.clock() - DhEmote.failedAt < 5 then
+			return
+		end
+
+		DhEmote.failures = 0
 	end
 
 	DhEmote.pending = true
 
 	task.spawn(function()
 		local ok, played, track = pcall(function()
-			return humanoid:PlayEmoteAndGetAnimTrackById(tonumber(Dh.FollowEmote))
+			return humanoid:PlayEmoteAndGetAnimTrackById(tonumber(current.id))
 		end)
 
 		DhEmote.pending = false
@@ -1227,67 +1433,23 @@ DhFollowEmoteOn = function(humanoid)
 			-- Above the tool animation the game plays while a gun is equipped (the Stepped loop sets that one to Action3).
 			track.Priority = Enum.AnimationPriority.Action4
 			DhEmote.track = track
+			DhEmote.failures = 0
 		else
 			DhEmote.failures += 1
+			DhEmote.failedAt = os.clock()
 
-			if DhEmote.failures == 3 then
-				BotReply("ss: the emote " .. tostring(Dh.FollowEmote) .. " does not play on " .. LocalPlayer.Name)
+			if DhEmote.failures == 3 and DhEmote.reported ~= tostring(current.id) then
+				DhEmote.reported = tostring(current.id)
+				BotReply("emote: " .. tostring(current.id) .. " does not play on " .. LocalPlayer.Name)
 			end
 		end
 	end)
 end
 
--- Walking while gliding. The follow loop moves the bot by CFrame, so its humanoid never feels a speed and the game's
--- animate script would keep the standing pose. The script listens to Humanoid.Running, so the speed is handed to it
--- through that signal; measured on LightZeroClaw60: Running(16) brings the run and walk tracks in (913376220 and
--- 913402848) and stops the emote, Running(0) brings the idle tracks back.
-DhAnimateRun = function(humanoid, speed)
-	if typeof(firesignal) == "function" and humanoid then
-		pcall(firesignal, humanoid.Running, speed)
-	end
-end
-
-DhFollowWalkEnd = function()
-	local follow = DhFollow
-
-	if follow.walking then
-		follow.walking = false
-		follow.glide = 0
-
-		local character = LocalPlayer.Character
-		DhAnimateRun(character and character:FindFirstChildOfClass("Humanoid"), 0)
-	end
-end
-
-DhFollowWalk = function(humanoid, speed, now)
-	local follow = DhFollow
-
-	-- An animation the player picked (Floss! and the like, or Custom) stays as it is.
-	if CustomAnimationPlay or u87 ~= nil then
-		follow.walking = false
-		return
-	end
-
-	if speed > 2.5 then
-		if not follow.walking or now - follow.walkAt >= 0.3 or math.abs(speed - follow.walkSpeed) > 3 then
-			follow.walking = true
-			follow.walkAt = now
-			follow.walkSpeed = speed
-			DhAnimateRun(humanoid, math.min(speed, 20))
-		end
-	elseif follow.walking and speed < 1 then
-		follow.walking = false
-		DhAnimateRun(humanoid, 0)
-	end
-end
-
 DhFollowStop = function()
 	DhFollow.on = false
 	DhFollow.who = nil
-	DhFollow.idleSince = nil
-	DhFollow.lastPos = nil
-	DhFollowEmoteOff()
-	DhFollowWalkEnd()
+	DhEmoteStop()
 	DahoodBus.Flag("pose", nil)
 end
 
@@ -1596,6 +1758,11 @@ Stop = function()
 
 	if DhFollow.on then
 		DhFollowStop()
+	end
+
+	-- The emote command keeps a bot on its emote without the follow mode: any other command ends that too.
+	if DhEmote.keep then
+		DhEmoteStop()
 	end
 
 	DhLS = false
@@ -2085,17 +2252,59 @@ CreateThings(Dh.SpreadPrefix, function(p_args)
 	end
 
 	DhFollow.who = person
+
+	-- The emote starts with the command and never stops while the bot follows (the keeper loop plays it).
+	DhEmoteStart()
 	Summon(person or u66)
 
 	-- Summon returns once the bot is in place; from here the follow loop keeps it on the ring.
-	DhFollow.lastPos = nil
-	DhFollow.idleSince = nil
-	DhFollow.moving = true
 	DhFollow.on = true
 
 	-- Tells the bar to write the owner's position file (the bar looks at this flag in the status file).
 	DahoodBus.Flag("pose", true)
 end, false, true)
+
+-- emote <name or id>: the emote the bots stay on. It is the emote of ss and works without it too, and it stays the
+-- chosen one for later ss commands. Names: the catalog name of the default emote, floss, inv, haunt, float, coin, zen,
+-- lay, beat, griddy; or the id of any catalog emote; "anim <id>" plays a plain animation id; "default" goes back to
+-- the FollowEmote setting; "off" ends the emote; no argument lists the choices. In the replies the emote names sit in
+-- braces, which the bar shows in blue.
+CreateThings("Emote!", function(p_args)
+	local wanted = table.concat(p_args, " "):gsub("^%s*(.-)%s*$", "%1")
+	local lowered = string.lower(wanted)
+
+	if lowered == "" then
+		local names = {}
+
+		for _, choice in ipairs(DhEmoteChoices()) do
+			table.insert(names, "{" .. DhEmoteClean(choice.name) .. "}")
+		end
+
+		local now = DhEmote.keep and DhEmote.current and ("{" .. DhEmoteClean(DhEmote.current.name) .. "}") or "none"
+
+		DhLeadReply("emote: now " .. now .. "; choices " .. table.concat(names, ", ") .. " or a catalog emote id; emote off stops it")
+
+		return
+	end
+
+	if lowered == "off" or lowered == "stop" or lowered == "none" then
+		DhEmoteStop()
+		DhLeadReply("emote: off")
+
+		return
+	end
+
+	local entry = DhEmoteFind(wanted)
+
+	if not entry then
+		DhLeadReply("emote: no emote called " .. wanted .. " (emote alone lists the choices)")
+
+		return
+	end
+
+	DhEmoteSet(entry)
+	DhLeadReply("emote: {" .. DhEmoteClean(entry.name) .. "}")
+end, false, false)
 Create("Exit!", function()
 	DhExit()
 end, true)
@@ -2210,6 +2419,8 @@ Create("Custom!", function()
 	u87 = CustomAnimation
 end)
 Create("StopAnim!", function()
+	-- Ends the emote mode as well, or the keeper would start the emote again.
+	DhEmoteStop()
 	TrackStop()
 	StopAllAnims()
 end)
@@ -3274,37 +3485,29 @@ lib:AddConnection("Gun Loop", RunService.Heartbeat:Connect(function()
 end))
 -- Follow (ss): keeps the bot on its place behind the owner, or the player named. It moves the way the stand does:
 -- each frame it closes part of the gap to its place, so it glides smoothly along with the person and never walks
--- at the slow speed of a blocking player. Further away than 30 studs it jumps. Standing still, it plays the idle
--- emote.
+-- at the slow speed of a blocking player. Further away than 30 studs it jumps. The emote is the emote keeper's job
+-- (below), so the bot does it while it glides as well as while it stands.
 lib:AddConnection("Follow", RunService.Heartbeat:Connect(function(dt)
 	local follow = DhFollow
 
 	-- The sentry's work, the aura's volley, buying and reloading take the bot away; this loop brings it back after.
 	if not follow.on or u123 or u124 or DhSentry.active or (u79 and u83) or not DhBotReady() then
-		-- Something else has the bot for now: no walking pose while it stands there.
-		if follow.walking then
-			DhFollowWalkEnd()
-		end
-
 		return
 	end
 
 	local person = follow.who or u66
-	local personRoot = person and person.Character and person.Character:FindFirstChild("HumanoidRootPart")
 	local character = LocalPlayer.Character
 	local root = character and character:FindFirstChild("HumanoidRootPart")
-	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
 
 	-- The owner's real position from the pose file while it is fresh (and the speed to aim ahead with), Roblox's copy
 	-- of the person otherwise.
-	local slot, lead, poseVelocity
+	local slot, lead
 
 	if person == u66 then
 		local position, look, velocity = DhOwnerPose()
 
 		if position then
 			slot = DhSlotCFrame(person, position, look)
-			poseVelocity = velocity
 			lead = velocity * Dh.Lead
 
 			-- However fast the owner goes, never aim further ahead than the first row's distance.
@@ -3316,7 +3519,7 @@ lib:AddConnection("Follow", RunService.Heartbeat:Connect(function(dt)
 
 	slot = slot or DhSlotCFrame(person)
 
-	if not (root and humanoid and slot) then
+	if not (root and slot) then
 		return
 	end
 
@@ -3330,62 +3533,64 @@ lib:AddConnection("Follow", RunService.Heartbeat:Connect(function(dt)
 	local rootPosition = root.Position
 	local height = math.abs(slot.Position.Y - rootPosition.Y) < 4 and rootPosition.Y or slot.Position.Y
 	local target = Vector3.new(slot.Position.X, height, slot.Position.Z) + (lead or Vector3.zero)
-	local offset = target - rootPosition
-	local flat = Vector3.new(offset.X, 0, offset.Z).Magnitude
-	local now = os.clock()
 
-	local glide = 0
-
-	if offset.Magnitude > 30 then
+	if (target - rootPosition).Magnitude > 30 then
 		root.CFrame = slot
 	else
 		local alpha = 1 - math.exp(-Dh.Smoothing * math.min(dt, 0.1))
 
 		root.CFrame = root.CFrame:Lerp(CFrame.new(target) * slot.Rotation, alpha)
+	end
+end))
 
-		local travelled = root.Position - rootPosition
+-- The emote keeper: while the bot is meant to be on an emote (after ss or the emote command) it makes sure the emote
+-- is playing, all the time, and starts it again when it stopped (it ended, the bot respawned, something replaced it).
+lib:AddConnection("Emote", RunService.Heartbeat:Connect(function()
+	local emote = DhEmote
 
-		glide = Vector3.new(travelled.X, 0, travelled.Z).Magnitude / math.max(dt, 0.004)
+	if not emote.keep or not emote.current or not Dh.Active then
+		return
 	end
 
-	-- The speed it glides at, smoothed, drives the walking animation.
-	follow.glide += (glide - follow.glide) * math.min(1, dt * 10)
-	DhFollowWalk(humanoid, follow.glide, now)
+	local now = os.clock()
 
-	-- Is the person walking? The pose file gives the speed at once; without it the person's character is looked at over
-	-- 0.3 seconds, flat on the ground.
-	if poseVelocity then
-		follow.moving = poseVelocity.Magnitude > 0.8
-		follow.lastPos = nil
-	elseif not personRoot then
-		follow.lastPos = nil
-	elseif not follow.lastPos then
-		follow.lastPos = personRoot.Position
-		follow.lastAt = now
-	elseif now - follow.lastAt >= 0.3 then
-		local moved = personRoot.Position - follow.lastPos
-
-		follow.moving = Vector3.new(moved.X, 0, moved.Z).Magnitude / (now - follow.lastAt) > 0.8
-		follow.lastPos = personRoot.Position
-		follow.lastAt = now
+	if now - emote.checkAt < 0.25 then
+		return
 	end
 
-	if follow.moving or offset.Magnitude > 14 or flat > 1.5 then
-		follow.idleSince = nil
-		DhFollowEmoteOff()
-	else
-		follow.idleSince = follow.idleSince or now
+	emote.checkAt = now
 
-		-- Only when nothing else is playing: an animation picked with Floss! and the like, or Custom, stays.
-		if now - follow.idleSince >= 0.6 and not CustomAnimationPlay and u87 == nil then
-			-- An emote that does not loop ends by itself: it is played again while the person stands still.
-			if DhEmote.track and not DhEmote.track.IsPlaying then
-				DhEmote.track = nil
-			end
-
-			DhFollowEmoteOn(humanoid)
-		end
+	-- The sentry's work, the aura's volley, buying and reloading have the bot for the moment.
+	if u123 or u124 or DhSentry.active or (u79 and u83) or not DhBotReady() then
+		return
 	end
+
+	local character = LocalPlayer.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+
+	if not humanoid or humanoid.Health <= 0 then
+		emote.track = nil
+
+		return
+	end
+
+	if emote.current.kind ~= "emote" then
+		return
+	end
+
+	-- An animation picked with Floss! and the like, or Custom, has the last word over a catalog emote.
+	if CustomAnimationPlay or u87 ~= nil then
+		DhEmoteOff()
+
+		return
+	end
+
+	-- An emote that does not loop ends by itself: it is played again.
+	if emote.track and (not emote.track.IsPlaying or not emote.track:IsDescendantOf(game)) then
+		emote.track = nil
+	end
+
+	DhFollowEmoteOn(humanoid)
 end))
 lib:AddConnection("Aura", RunService.Heartbeat:Connect(function()
 	if not u79 then
@@ -4432,7 +4637,7 @@ DhExit = function()
 		table.clear(DhSentry.queue)
 		table.clear(DhSentry.last)
 
-		pcall(DhFollowEmoteOff)
+		pcall(DhEmoteStop)
 		pcall(StopAllAnims)
 		pcall(function()
 			local humanoid = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
@@ -4563,4 +4768,9 @@ DhExit = function()
 end
 
 -- Everything is registered now: the bar reads this list for autofill and the help command.
+if Dh.FollowEmote then
+	DhEmoteLookup(Dh.FollowEmote)
+end
+
+DhCatalogReady = true
 DahoodBus.PublishCatalog()
